@@ -1,0 +1,4 @@
+# Parser FQCNs that native-image cannot compile and must be dropped from the build.
+# (Seeds scripts/buildAllParsers.sh.) Currently EMPTY: KomiicParser — the only one that
+# failed — is fixed via a @Substitute (src/main/kotlin/.../svm/Target_KomiicParser.kt),
+# so all 1346 sources build.
