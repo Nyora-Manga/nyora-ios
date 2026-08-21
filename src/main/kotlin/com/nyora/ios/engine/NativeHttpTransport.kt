@@ -82,8 +82,11 @@ object NativeTransportInterceptor : Interceptor {
         )
 
         val mediaType = native.contentType?.toMediaTypeOrNull()
+        val responseRequest = native.finalUrl?.takeIf(String::isNotBlank)?.let { finalUrl ->
+            runCatching { request.newBuilder().url(finalUrl).build() }.getOrNull()
+        } ?: request
         val builder = Response.Builder()
-            .request(request)
+            .request(responseRequest)
             .protocol(Protocol.HTTP_1_1)
             .code(native.status)
             .message(httpMessageFor(native.status))

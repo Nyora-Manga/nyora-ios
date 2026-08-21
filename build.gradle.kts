@@ -35,6 +35,7 @@ val dataDrivenResources = layout.buildDirectory.dir("generated/data-driven-resou
 
 val bundleDataDrivenCatalogue by tasks.registering(Copy::class) {
     from(dataDrivenRoot.file("catalogue.json"))
+    from(dataDrivenRoot.file("blocked-sources.json"))
     into(dataDrivenResources.map { it.dir("nyora") })
 }
 
@@ -80,8 +81,7 @@ dependencies {
 
 kotlin {
     // Compile to JVM 17 bytecode with the installed OpenJDK 17. The native-image step
-    // uses the Gluon GraalVM (JDK 23) separately and happily consumes 17 bytecode, so we
-    // don't force a JDK 23 toolchain just to compile.
+    // uses the Gluon GraalVM 22.1 Java 17 toolchain as well.
     jvmToolchain(17)
     compilerOptions {
         // Kotlin inserts Intrinsics.checkNotNullParameter(param, name) for non-null params,

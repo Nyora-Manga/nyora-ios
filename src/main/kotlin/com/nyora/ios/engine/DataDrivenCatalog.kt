@@ -21,9 +21,13 @@ data class DataDrivenSource(
     val domain: String,
     val engineKey: String,
     val definition: SourceDef,
+    val imageHeaders: Map<String, String>,
 )
 
-class DataDrivenCatalog(bundledJson: String = readBundledCatalogue()) {
+class DataDrivenCatalog(
+    bundledJson: String = readBundledCatalogue(),
+    private val blockedIds: Set<String> = readBlockedSourceIds(),
+) {
     data class Snapshot(val entries: List<DataDrivenSource>, val revision: Long)
 
     @Volatile
@@ -36,6 +40,8 @@ class DataDrivenCatalog(bundledJson: String = readBundledCatalogue()) {
     }
 
     fun snapshot(): Snapshot = synchronized(this) { state }
+
+    fun validate(json: String): List<DataDrivenSource> = parse(json)
 
     fun replace(json: String): Snapshot {
         val parsed = parse(json)
@@ -63,6 +69,7 @@ class DataDrivenCatalog(bundledJson: String = readBundledCatalogue()) {
                 if (!EngineRegistry.supports(engineKey)) continue
                 val catalogueId = row.optString("id").trim()
                 require(catalogueId.isNotEmpty()) { "Data-driven source id is blank" }
+                if (catalogueId.uppercase() in blockedIds) continue
                 require(seen.add(catalogueId.lowercase())) { "Duplicate data-driven source id: $catalogueId" }
                 add(row.toDataDrivenSource(catalogueId, engineKey))
             }
@@ -78,6 +85,18 @@ class DataDrivenCatalog(bundledJson: String = readBundledCatalogue()) {
                 "Bundled data-driven catalogue is missing"
             }
             return stream.bufferedReader().use { it.readText() }
+        }
+
+        private fun readBlockedSourceIds(): Set<String> {
+            val stream = requireNotNull(DataDrivenCatalog::class.java.classLoader
+                .getResourceAsStream("nyora/blocked-sources.json")) {
+                "Bundled blocked-source catalogue is missing"
+            }
+            val rows = JSONObject(stream.bufferedReader().use { it.readText() })
+                .getJSONArray("deadSourceIds")
+            return buildSet {
+                for (index in 0 until rows.length()) add(rows.getString(index).uppercase())
+            }
         }
     }
 }
@@ -114,7 +133,18 @@ private fun JSONObject.toDataDrivenSource(catalogueId: String, engineKey: String
         domain = domain,
         engineKey = engineKey,
         definition = definition,
+        imageHeaders = imageHeaders(configObject, domain),
     )
+}
+
+private fun imageHeaders(config: JSONObject, domain: String): Map<String, String> {
+    val defaultReferer = "https://$domain/"
+    val referer = when (val configured = config.opt("referer")) {
+        is String -> configured.ifBlank { defaultReferer }.replace("{domain}", domain)
+        is Boolean -> if (configured) defaultReferer else null
+        else -> defaultReferer
+    }
+    return referer?.let { mapOf("Referer" to it) }.orEmpty()
 }
 
 private fun typedConfig(

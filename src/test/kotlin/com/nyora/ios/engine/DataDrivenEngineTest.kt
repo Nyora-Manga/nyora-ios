@@ -18,7 +18,7 @@ import kotlinx.serialization.json.jsonPrimitive
 
 class DataDrivenEngineTest {
     private val catalogueJson =
-        """{"sources":[{"id":"alpha","name":"Alpha","lang":"en","engine":"madara","domain":"alpha.example","config":{}}]}"""
+        """{"sources":[{"id":"alpha","name":"Alpha","lang":"en","engine":"madara","domain":"alpha.example","config":{"referer":"https://images.alpha.example/"}}]}"""
 
     @Test
     fun routesCatalogueBrowseDetailsPagesAndHeadersThroughOneBoundEngine() {
@@ -41,7 +41,21 @@ class DataDrivenEngineTest {
         assertEquals("secret", pages["pages"]!!.jsonArray.single().jsonObject["headers"]!!.jsonObject["X-Key"]!!.jsonPrimitive.content)
 
         val headers = objectValue(bridge.handle("sources/headers", mapOf("id" to "data:alpha")))
-        assertEquals("https://alpha.example/", headers["headers"]!!.jsonObject["Referer"]!!.jsonPrimitive.content)
+        assertEquals("https://images.alpha.example/", headers["headers"]!!.jsonObject["Referer"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun catalogueValidationRouteDoesNotReplaceOrInvalidateBindings() {
+        var creates = 0
+        val bridge = DataDrivenEngine(DataDrivenCatalog(catalogueJson)) { FakeSourceEngine().also { creates++ } }
+        bridge.handle("sources/popular", mapOf("id" to "data:alpha"))
+
+        val replacement = """{"sources":[{"id":"beta","name":"Beta","engine":"madara","domain":"beta.example","config":{}}]}"""
+        val validated = objectValue(bridge.handle("sources/catalogue/validate", mapOf("json" to replacement)))
+
+        assertEquals("data:beta", validated["entries"]!!.jsonArray.single().jsonObject["id"]!!.jsonPrimitive.content)
+        bridge.handle("sources/popular", mapOf("id" to "data:alpha"))
+        assertEquals(1, creates)
     }
 
     @Test

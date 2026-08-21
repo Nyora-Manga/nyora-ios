@@ -22,6 +22,7 @@ class DataDrivenCatalogTest {
             {"sources":[
               {"id":"alpha","name":"Alpha","lang":"en","engine":"madara","domain":"alpha.example","config":{}},
               {"id":"adult","name":"Adult","lang":"ja","engine":"mangareader","domain":"adult.example","nsfw":true,"contentType":"HENTAI","config":{}},
+              {"id":"ANCIENTCOMICS","name":"Canonically dead","engine":"madara","domain":"dead.example","config":{}},
               {"id":"broken","name":"Broken","engine":"madara","domain":"broken.example","broken":true,"config":{}},
               {"id":"future","name":"Future","engine":"not-bundled","domain":"future.example","config":{}}
             ]}
@@ -33,6 +34,21 @@ class DataDrivenCatalogTest {
         assertEquals(true, catalog.find("data:adult")?.isNsfw)
         assertEquals("HENTAI", catalog.find("data:adult")?.contentType)
         assertNull(catalog.find("parser:alpha"))
+    }
+
+    @Test
+    fun validationDoesNotReplaceTheActiveSnapshot() {
+        val catalog = DataDrivenCatalog(
+            """{"sources":[{"id":"alpha","name":"Alpha","engine":"madara","domain":"alpha.example","config":{}}]}""",
+        )
+
+        val validated = catalog.validate(
+            """{"sources":[{"id":"beta","name":"Beta","engine":"madara","domain":"beta.example","config":{}}]}""",
+        )
+
+        assertEquals(listOf("data:beta"), validated.map { it.id })
+        assertEquals(listOf("data:alpha"), catalog.entries().map { it.id })
+        assertEquals(0, catalog.snapshot().revision)
     }
 
     @Test

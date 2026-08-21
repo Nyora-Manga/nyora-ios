@@ -20,6 +20,7 @@ class DataDrivenEngine(
     fun handle(path: String, params: Map<String, String>): String = try {
         when (path.trim('/')) {
             "sources/catalog" -> catalogResponse()
+            "sources/catalogue/validate" -> validateCatalogue(params)
             "sources/catalogue" -> replaceCatalogue(params)
             "sources/install" -> EngineJson.encode(OkResponse.serializer(), OkResponse())
             "sources/popular" -> browse(params) { engine, page -> engine.getPopular(page) }
@@ -46,6 +47,13 @@ class DataDrivenEngine(
         cache.clear()
         return EngineJson.encode(
             CatalogResponse.serializer(), CatalogResponse(snapshot.entries.map { it.toCatalogEntry() }),
+        )
+    }
+
+    private fun validateCatalogue(params: Map<String, String>): String {
+        val entries = catalog.validate(params["json"] ?: error("missing json"))
+        return EngineJson.encode(
+            CatalogResponse.serializer(), CatalogResponse(entries.map { it.toCatalogEntry() }),
         )
     }
 
@@ -86,7 +94,7 @@ class DataDrivenEngine(
     private fun headers(params: Map<String, String>): String {
         val source = bound(params).source
         return EngineJson.encode(
-            HeadersResponse.serializer(), HeadersResponse(mapOf("Referer" to "https://${source.domain}/")),
+            HeadersResponse.serializer(), HeadersResponse(source.imageHeaders),
         )
     }
 
