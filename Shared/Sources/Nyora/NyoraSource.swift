@@ -17,6 +17,19 @@ import UIKit
 
 /// Canonical data-source identity plus the retired parser name used only at sync/Mihon boundaries.
 enum NyoraSourceIdentity {
+    private static let stableLegacyNameSuffix = ".nyoraLegacySyncName"
+
+    static func stableLegacyNameKey(for sourceId: String) -> String {
+        sourceId + stableLegacyNameSuffix
+    }
+
+    /// Exactly the name the pre-data-driven sync code emitted for an installed identity.
+    static func historicalSyncName(for storedIdentity: String) -> String {
+        storedIdentity.hasPrefix("parser:")
+            ? String(storedIdentity.dropFirst("parser:".count))
+            : storedIdentity
+    }
+
     static func canonicalDataId(_ value: String) -> String {
         let bare = unwrap(value)
         let canonical = switch bare.lowercased() {
@@ -375,6 +388,13 @@ actor NyoraHelper {
         return res.entries
     }
 
+    func validateCatalogue(json: String) async throws -> [NyoraCatalogEntry] {
+        let res: NyoraCatalogResponse = try await get(
+            "sources/catalogue/validate", items: [.init(name: "json", value: json)]
+        )
+        return res.entries
+    }
+
     /// Parsers are always resident in the local engine — nothing to install.
     func install(_ parserSource: String) async {}
 
@@ -414,24 +434,72 @@ actor NyoraCatalogueStore {
     }
 
     @discardableResult
-    func refresh() async throws -> [NyoraCatalogEntry] {
-        let raw = UserDefaults.standard.string(forKey: Self.urlKey) ?? Self.defaultURL
-        guard let url = URL(string: raw), url.scheme == "https", url.user == nil,
-              url.password == nil, url.fragment == nil else {
+    func refresh(urlString candidate: String? = nil) async throws -> [NyoraCatalogEntry] {
+        let raw = (candidate ?? UserDefaults.standard.string(forKey: Self.urlKey) ?? Self.defaultURL)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: raw), url.scheme == "https", url.host?.isEmpty == false,
+              url.user == nil, url.password == nil, url.fragment == nil else {
             throw SourceError.message("Catalogue URL must be a credential-free HTTPS URL.")
         }
-        let (data, response) = try await URLSession.shared.data(from: url)
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
-              !data.isEmpty, data.count <= 10 * 1024 * 1024,
-              let json = String(data: data, encoding: .utf8) else {
+        let data = try await download(from: url)
+        guard !data.isEmpty, let json = String(data: data, encoding: .utf8) else {
             throw SourceError.message("Catalogue download was invalid.")
         }
-        let entries = try await helper.replaceCatalogue(json: json)
+        _ = try await helper.validateCatalogue(json: json)
         let directory = cacheURL.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let previous = try? Data(contentsOf: cacheURL)
         try data.write(to: cacheURL, options: .atomic)
+        let entries: [NyoraCatalogEntry]
+        do {
+            entries = try await helper.replaceCatalogue(json: json)
+        } catch {
+            if let previous {
+                try? previous.write(to: cacheURL, options: .atomic)
+            } else {
+                try? FileManager.default.removeItem(at: cacheURL)
+            }
+            throw error
+        }
+        UserDefaults.standard.set(raw, forKey: Self.urlKey)
         UserDefaults.standard.set(Date(), forKey: refreshedKey)
         return entries
+    }
+
+    private func download(from url: URL) async throws -> Data {
+        let limit = 10 * 1024 * 1024
+        let session = URLSession(
+            configuration: .ephemeral,
+            delegate: NyoraCatalogueRedirectDelegate(),
+            delegateQueue: nil
+        )
+        defer { session.invalidateAndCancel() }
+        let (bytes, response) = try await session.bytes(from: url)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+              response.expectedContentLength <= 0 || response.expectedContentLength <= Int64(limit) else {
+            throw SourceError.message("Catalogue download was invalid.")
+        }
+        var data = Data()
+        data.reserveCapacity(min(max(Int(response.expectedContentLength), 0), limit))
+        for try await byte in bytes {
+            guard data.count < limit else {
+                throw SourceError.message("Catalogue exceeds the 10 MiB limit.")
+            }
+            data.append(byte)
+        }
+        return data
+    }
+}
+
+private final class NyoraCatalogueRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        completionHandler(nil)
     }
 }
 

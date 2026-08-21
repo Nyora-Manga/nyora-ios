@@ -202,6 +202,23 @@ struct MihonBackupTests {
         #expect(MihonSourceBridge.mihonSource(for: "data:mangadex", lang: "en") != nil)
     }
 
+    @Test func migratedAliasesKeepTheirHistoricalSyncCompositeName() {
+        let sourceId = "nyora.identity-migration-test"
+        let sourceKey = "\(sourceId).parserSource"
+        let stableKey = NyoraSourceIdentity.stableLegacyNameKey(for: sourceId)
+        defer {
+            UserDefaults.standard.removeObject(forKey: sourceKey)
+            UserDefaults.standard.removeObject(forKey: stableKey)
+        }
+
+        UserDefaults.standard.set("parser:ASURASCANS", forKey: sourceKey)
+        #expect(NyoraSyncClient.enumName(for: sourceId) == "ASURASCANS")
+
+        UserDefaults.standard.set("ASURASCANS", forKey: stableKey)
+        UserDefaults.standard.set("data:asurascans", forKey: sourceKey)
+        #expect(NyoraSyncClient.enumName(for: sourceId) == "ASURASCANS")
+    }
+
     // MARK: - Namespacing (shared with the JVM implementation)
 
     @Test func mihonRowSourceIdsSurviveTheSyncWireFormat() {

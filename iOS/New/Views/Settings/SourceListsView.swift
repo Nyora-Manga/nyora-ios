@@ -119,11 +119,10 @@ struct SourceListsView: View {
     }
 
     func refreshCatalogue() {
-        UserDefaults.standard.set(catalogueURL, forKey: NyoraCatalogueStore.urlKey)
         refreshingCatalogue = true
         Task {
             do {
-                let entries = try await NyoraCatalogueStore.shared.refresh()
+                let entries = try await NyoraCatalogueStore.shared.refresh(urlString: catalogueURL)
                 catalogueMessage = "Loaded \(entries.count) supported sources."
             } catch {
                 catalogueMessage = error.localizedDescription

@@ -212,7 +212,6 @@ class SourceManager {
                   let dataId = NyoraSourceIdentity.currentDataId(for: stored, in: catalogue),
                   let entry = catalogue.first(where: { $0.id == dataId })
             else { continue }
-            UserDefaults.standard.set(dataId, forKey: "\(source.key).parserSource")
             let config = CustomSourceConfig.nyora(
                 key: source.key,
                 name: entry.name,
@@ -220,7 +219,14 @@ class SourceManager {
                 parserSource: dataId,
                 lang: entry.lang
             )
-            updateCustomSource(key: source.key, config: config, updateSourceList: true)
+            guard await updateCustomSourceAndWait(key: source.key, config: config, updateSourceList: true) else {
+                continue
+            }
+            UserDefaults.standard.set(
+                NyoraSourceIdentity.historicalSyncName(for: stored),
+                forKey: NyoraSourceIdentity.stableLegacyNameKey(for: source.key)
+            )
+            UserDefaults.standard.set(dataId, forKey: "\(source.key).parserSource")
         }
     }
 
@@ -673,21 +679,36 @@ extension SourceManager {
 
     func updateCustomSource(key: String, config: CustomSourceConfig, updateSourceList: Bool = false) {
         Task {
-            let newDbSource = await CoreDataManager.shared.container.performBackgroundTask { context in
-                let source = CoreDataManager.shared.getSource(id: key, context: context)
-                source?.customSource = config.encode() as NSObject
-                try? context.save()
-                return source?.toData()
-            }
-            if updateSourceList, let newSource = await newDbSource?.toNewSource() {
-                await MainActor.run {
-                    if let index = self.sources.firstIndex(where: { $0.id == newSource.id }) {
-                        self.sources[index] = newSource
-                    }
-                    NotificationCenter.default.post(name: .updateSourceList, object: nil)
-                }
+            _ = await updateCustomSourceAndWait(key: key, config: config, updateSourceList: updateSourceList)
+        }
+    }
+
+    @discardableResult
+    private func updateCustomSourceAndWait(
+        key: String,
+        config: CustomSourceConfig,
+        updateSourceList: Bool
+    ) async -> Bool {
+        let newDbSource: SourceObjectData? = await CoreDataManager.shared.container.performBackgroundTask { context -> SourceObjectData? in
+            guard let source = CoreDataManager.shared.getSource(id: key, context: context) else { return nil }
+            source.customSource = config.encode() as NSObject
+            do {
+                try context.save()
+                return source.toData()
+            } catch {
+                return nil
             }
         }
+        guard let newDbSource else { return false }
+        if updateSourceList, let newSource = await newDbSource.toNewSource() {
+            await MainActor.run {
+                if let index = self.sources.firstIndex(where: { $0.id == newSource.id }) {
+                    self.sources[index] = newSource
+                }
+                NotificationCenter.default.post(name: .updateSourceList, object: nil)
+            }
+        }
+        return true
     }
 
     // checks if a source key matches ^[A-Za-z0-9.\-]+$ and doesn't use a reserved prefix

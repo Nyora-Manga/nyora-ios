@@ -181,6 +181,11 @@ final class NyoraSyncClient: ObservableObject {
 
     /// The retired parser enum name used only in the stable cross-device manga composite id.
     nonisolated static func enumName(for sourceId: String) -> String {
+        if let stable = UserDefaults.standard.string(
+            forKey: NyoraSourceIdentity.stableLegacyNameKey(for: sourceId)
+        ), !stable.isEmpty {
+            return stable
+        }
         if let identity = UserDefaults.standard.string(forKey: "\(sourceId).parserSource") {
             return String(NyoraSourceIdentity.legacyParserId(identity).dropFirst("parser:".count))
         }
@@ -213,7 +218,9 @@ final class NyoraSyncClient: ObservableObject {
         for source in SourceManager.shared.sources {
             let name = Self.enumName(for: source.id)
             map[name] = source.id
-            map[Self.sourceRefName(for: source.id)] = source.id
+            let current = Self.sourceRefName(for: source.id)
+            map[current] = source.id
+            map[String(NyoraSourceIdentity.legacyParserId(current).dropFirst("parser:".count))] = source.id
             // Also map the raw source id so iOS-origin rows (older composite/plain ids) still resolve.
             map[source.id] = source.id
         }
@@ -222,7 +229,7 @@ final class NyoraSyncClient: ObservableObject {
 
     /// Build a `nyora_manga` metadata row (android/web schema) from a local MangaObject, so history
     /// and favourites carry title/cover/source and render on any device — even before the source is
-    /// installed. `source_ref` is `{"name":"<EnumName>"}` (bare name), matching android's decoder.
+    /// installed. `source_ref` carries the current `data:*` source identity.
     private nonisolated static func mangaRow(_ m: MangaObject, now: String) -> [String: Any] {
         let name = sourceRefName(for: m.sourceId)
         let people = [m.author, m.artist]
