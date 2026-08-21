@@ -31,7 +31,7 @@ import java.util.Base64
  *   3. `nyora_request(thread, path, paramsJson)` → malloc'd JSON C string; copy it, then
  *      `nyora_free(thread, ptr)`.
  *
- * Threading: kotatsu parsers do I/O via `Call.await()`, so requests run on OkHttp worker
+ * Threading: data engines do I/O through coroutines, so requests run on worker
  * threads (Java threads inside the image → attached to the isolate), where
  * `CurrentIsolate.getCurrentThread()` is valid and the callback can be invoked.
  *
@@ -96,7 +96,7 @@ fun nyoraRequest(
         emptyMap()
     }
     val out = try {
-        ParserEngine.handle(path, params)
+        NativeDataDrivenEngine.handle(path, params)
     } catch (t: Throwable) {
         EngineJson.encode(ErrorResponse.serializer(), ErrorResponse(t.message ?: t.toString()))
     }

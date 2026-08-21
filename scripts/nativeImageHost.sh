@@ -3,8 +3,7 @@
 # host (macOS arm64) and calls it from C — the end-to-end validation that the GraalVM path
 # works before tackling the iOS cross-link. Reproduces the result documented in NATIVE_IOS.md.
 #
-# Order matters: (1) compile, (2) tracing agent to (re)generate reachability config,
-# (3) RECOMPILE so the updated config lands on the classpath, (4) native-image, (5) run.
+# Builds the same data-driven runtime for the host and calls the catalogue endpoint from C.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -16,16 +15,14 @@ fi
 NI="$GRAALVM_HOME/bin/native-image"
 OUT="build/host"
 
-echo "==> 1/5 compile"; ./gradlew --quiet engineRuntimeClasspath
-echo "==> 2/5 trace reachability config (real network)"; bash scripts/traceConfig.sh "MANGADEX" >/dev/null
-echo "==> 3/5 recompile so fresh config is on the classpath"; ./gradlew --quiet engineRuntimeClasspath
+echo "==> 1/3 compile"; ./gradlew --quiet engineRuntimeClasspath
 CP="$(cat build/engine-classpath.txt)"
 
-echo "==> 4/5 native-image --shared (host)"
+echo "==> 2/3 native-image --shared (host)"
 mkdir -p "$OUT"
 "$NI" -H:+UnlockExperimentalVMOptions --shared -H:Name=nyoraengine -H:Path="$(pwd)/$OUT" -cp "$CP"
 
-echo "==> 5/5 call it from C"
+echo "==> 3/3 call it from C"
 cat > "$OUT/smoke.c" <<'C'
 #include <stdio.h>
 #include "nyoraengine.h"

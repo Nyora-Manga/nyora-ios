@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Full iOS pipeline: build the engine (all 1346 parsers) for iOS device (arm64) via Gluon
+# Full iOS pipeline: build the bundled generic data-driven engines for iOS device (arm64) via Gluon
 # Substrate and package it into NyoraEngine.xcframework.
 #
 # Device-only, deliberately. Substrate's IOS_SIM profile is hardcoded to x86_64 (Triplet maps it
@@ -19,6 +19,16 @@ cd "$(dirname "$0")/.."
 export JAVA_HOME="${JAVA_HOME:-/opt/homebrew/Cellar/openjdk@17/17.0.19/libexec/openjdk.jdk/Contents/Home}"
 GRAALVM_HOME="${GRAALVM_HOME:-$(ls -d "$HOME/.gluon/graalvm"/*22.1*/Contents/Home 2>/dev/null | head -1)}"
 : "${GRAALVM_HOME:?Set GRAALVM_HOME to the Gluon GraalVM 22.1.0.1 (Java 17). See NATIVE_IOS.md}"
+JAVA_VERSION="$("$JAVA_HOME/bin/java" -version 2>&1 | head -1)"
+GRAAL_VERSION="$("$GRAALVM_HOME/bin/java" -version 2>&1 | head -1)"
+[[ "$JAVA_VERSION" == *'17.'* ]] || {
+  echo "JAVA_HOME must point to Java 17; found: $JAVA_VERSION" >&2
+  exit 1
+}
+[[ "$GRAAL_VERSION" == *'17.'* && "$GRAALVM_HOME" == *'22.1'* ]] || {
+  echo "GRAALVM_HOME must point to Gluon GraalVM 22.1.x on Java 17; found: $GRAAL_VERSION ($GRAALVM_HOME)" >&2
+  exit 1
+}
 VDIR="${OUT_DIR:-$(pwd)/dist}"
 mkdir -p "$VDIR"
 

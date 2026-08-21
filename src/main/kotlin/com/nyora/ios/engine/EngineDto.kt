@@ -1,6 +1,19 @@
 package com.nyora.ios.engine
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.json.Json
+
+object EngineJson {
+    val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = false
+        explicitNulls = false
+    }
+
+    fun <T> encode(serializer: KSerializer<T>, value: T): String =
+        json.encodeToString(serializer, value)
+}
 
 /**
  * Wire DTOs the on-device engine emits. Field names are byte-identical to the cloud
@@ -55,7 +68,7 @@ data class EnginePage(
 
 @Serializable
 data class EngineCatalogEntry(
-    val id: String,        // "parser:MANGADEX"
+    val id: String,        // "data:mangadex"
     val name: String,
     val lang: String,
     val isNsfw: Boolean = false,

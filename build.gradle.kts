@@ -3,7 +3,7 @@ import org.gradle.api.tasks.Exec
 // ---------------------------------------------------------------------------
 // Nyora iOS native parser engine
 //
-// Compiles kotatsu-parsers-redo (real JVM bytecode: OkHttp + Jsoup + coroutines)
+// Compiles Nyora's bundled generic data-driven engines
 // into an iOS ARM64 static library via GraalVM Native Image, cross-compiled with
 // Gluon Substrate. The library exposes a tiny C ABI (see NyoraNativeEntry.kt) that
 // speaks the SAME JSON protocol as the cloud helper's REST endpoints, so the Swift
@@ -25,12 +25,18 @@ group = "com.nyora.ios"
 version = "0.1.0"
 
 repositories {
-    google()   // kotatsu-parsers pulls androidx.* transitives (e.g. androidx.collection)
+    google()
     mavenCentral()
     maven("https://jitpack.io")
 }
 
-val kotatsuParsersVersion: String = (project.findProperty("nyora.kotatsuParsersVersion") as? String) ?: "59c033ecfd"
+val dataDrivenRoot = layout.projectDirectory.dir("data")
+val dataDrivenResources = layout.buildDirectory.dir("generated/data-driven-resources")
+
+val bundleDataDrivenCatalogue by tasks.registering(Copy::class) {
+    from(dataDrivenRoot.file("catalogue.json"))
+    into(dataDrivenResources.map { it.dir("nyora") })
+}
 
 // Gluon Substrate (the iOS cross-compiler driver) + its transitive deps, resolved into a
 // classpath the scripts/iosBuild driver runs against. Kept in its own configuration so it
@@ -56,14 +62,9 @@ dependencies {
     // onto URLSession — but the OkHttp request/response/interceptor types are still
     // used, so the dependency stays.
     implementation("com.squareup.okhttp3:okhttp:5.1.0")
-    implementation("com.squareup.okhttp3:okhttp-dnsoverhttps:5.1.0")
     implementation("org.jsoup:jsoup:1.21.2")
 
-    // The on-device parser engine (~960 sources). Pinned to the same commit the
-    // mac helper ships so behavior is identical.
-    implementation("com.github.clquwu:kotatsu-parsers-redo:$kotatsuParsersVersion")
-
-    // org.json — used by some parsers (e.g. KomiicParser) and by our KomiicParser substitution.
+    // Catalogue parsing and several generic data engines.
     implementation("org.json:json:20240303")
 
     substrateTool("com.gluonhq:substrate:0.0.69")
@@ -73,6 +74,8 @@ dependencies {
     // GraalVM 22.1.0.1 (Java 17) that Substrate 0.0.69 uses for the iOS cross-compile.
     compileOnly("org.graalvm.sdk:graal-sdk:22.1.0")
     compileOnly("org.graalvm.nativeimage:svm:22.1.0")
+
+    testImplementation(kotlin("test"))
 }
 
 kotlin {
@@ -85,8 +88,27 @@ kotlin {
         // which passes GraalVM Word values (CCharPointer/IsolateThread) into an Object-typed
         // intrinsic — native-image rejects that ("Expected Object but got Word") in the
         // @CEntryPoint functions. Disable the assertions so Words never cross into Object slots.
-        freeCompilerArgs.addAll("-Xno-param-assertions", "-Xno-call-assertions", "-Xno-receiver-assertions")
+        freeCompilerArgs.addAll(
+            "-Xno-param-assertions",
+            "-Xno-call-assertions",
+            "-Xno-receiver-assertions",
+            "-XXLanguage:+BreakContinueInInlineLambdas",
+        )
     }
+}
+
+sourceSets {
+    main {
+        kotlin.srcDirs(
+            dataDrivenRoot.dir("engine"),
+            dataDrivenRoot.dir("src/main/kotlin"),
+        )
+        resources.srcDir(dataDrivenResources)
+    }
+}
+
+tasks.named("processResources") {
+    dependsOn(bundleDataDrivenCatalogue)
 }
 
 // A no-op main so the `application` plugin is happy; native-image builds a SHARED

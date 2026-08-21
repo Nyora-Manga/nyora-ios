@@ -1,5 +1,5 @@
 {
   "resources":{
-  "includes":[]},
+  "includes":[{"pattern":"\\Qnyora/catalogue.json\\E"}]},
   "bundles":[]
 }

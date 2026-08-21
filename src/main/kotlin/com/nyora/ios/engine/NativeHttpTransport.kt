@@ -7,15 +7,14 @@ import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 
 /**
- * The single network seam that lets the JVM parser engine run under a GraalVM
+ * The single network seam that lets the JVM data-driven engine run under a GraalVM
  * native-image on iOS **without OkHttp's TLS/socket layer** — the one part of OkHttp
  * that does not survive AOT compilation to iOS cleanly (no BoringSSL/Conscrypt, no
  * JIT, Apple's networking wants URLSession).
  *
  * [NativeTransportInterceptor] is installed as the terminal application interceptor in
- * [KotatsuHost.httpClient]. Every header-decorating interceptor (BrowserHeaders, the
- * bound parser's own `intercept()`) runs first and calls `chain.proceed()`, which lands
- * here with the fully-built request. We hand it to [handler] — on iOS a Swift URLSession
+ * [IosEngineContext.httpClient]. The request lands here after the engine has applied its
+ * source-specific headers. We hand it to [handler] — on iOS a Swift URLSession
  * callback wired up by [NyoraNativeEntry] — and synthesize an OkHttp [Response] from the
  * result. OkHttp never opens a socket.
  *
