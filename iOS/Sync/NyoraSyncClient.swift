@@ -179,15 +179,17 @@ final class NyoraSyncClient: ObservableObject {
         return f
     }()
 
-    /// The bare parser enum name (e.g. "MANGADEX") for an Aidoku source key — the token android &
-    /// web put in the cross-device `manga_id` `"<EnumName>|<url>"` and in `source_ref` `{"name":…}`.
-    /// Nyora sources store their parser id under UserDefaults `"<sourceKey>.parserSource"`
-    /// ("parser:MANGADEX"); other source types fall back to their own key.
+    /// The retired parser enum name used only in the stable cross-device manga composite id.
     nonisolated static func enumName(for sourceId: String) -> String {
-        if let parser = UserDefaults.standard.string(forKey: "\(sourceId).parserSource") {
-            return parser.hasPrefix("parser:") ? String(parser.dropFirst("parser:".count)) : parser
+        if let identity = UserDefaults.standard.string(forKey: "\(sourceId).parserSource") {
+            return String(NyoraSourceIdentity.legacyParserId(identity).dropFirst("parser:".count))
         }
         return sourceId
+    }
+
+    /// Current openable source identity written to source_ref/source_id fields.
+    private nonisolated static func sourceRefName(for sourceId: String) -> String {
+        UserDefaults.standard.string(forKey: "\(sourceId).parserSource") ?? sourceId
     }
 
     /// Cross-device stable manga id — byte-identical to android (`"$sourceName|$url"`) and web, so
@@ -211,6 +213,7 @@ final class NyoraSyncClient: ObservableObject {
         for source in SourceManager.shared.sources {
             let name = Self.enumName(for: source.id)
             map[name] = source.id
+            map[Self.sourceRefName(for: source.id)] = source.id
             // Also map the raw source id so iOS-origin rows (older composite/plain ids) still resolve.
             map[source.id] = source.id
         }
@@ -221,7 +224,7 @@ final class NyoraSyncClient: ObservableObject {
     /// and favourites carry title/cover/source and render on any device — even before the source is
     /// installed. `source_ref` is `{"name":"<EnumName>"}` (bare name), matching android's decoder.
     private nonisolated static func mangaRow(_ m: MangaObject, now: String) -> [String: Any] {
-        let name = enumName(for: m.sourceId)
+        let name = sourceRefName(for: m.sourceId)
         let people = [m.author, m.artist]
             .compactMap { $0 }
             .flatMap { $0.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) } }
@@ -485,7 +488,7 @@ final class NyoraSyncClient: ObservableObject {
                         : (total > 0 && page > 0 ? min(Double(page) / Double(total), 1.0) : 0.0)
                     history.append([
                         "manga_id": mid,
-                        "source_id": Self.enumName(for: h.sourceId),
+                        "source_id": Self.sourceRefName(for: h.sourceId),
                         "chapter_id": h.chapterId,
                         "chapter_title": h.chapter?.title ?? "",
                         "page": page,
@@ -855,7 +858,7 @@ final class NyoraSyncClient: ObservableObject {
             ])
             if !seenManga.contains(mid) {
                 seenManga.insert(mid)
-                let name = Self.enumName(for: bm.sourceId)
+                let name = Self.sourceRefName(for: bm.sourceId)
                 let sourceRef = (try? String(
                     data: JSONSerialization.data(withJSONObject: ["name": name]),
                     encoding: .utf8

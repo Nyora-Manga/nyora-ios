@@ -2,9 +2,8 @@
 //  NyoraLocalEngine.swift
 //  Aidoku
 //
-//  On-device parser engine bridge. Wraps the GraalVM native-image static library
-//  (libnyoraengine) that runs the real kotatsu-parsers JVM engine AOT-compiled to
-//  native ARM64 — so the app parses ~960 sources locally, with NO cloud helper.
+//  On-device data-driven engine bridge. Wraps the GraalVM native-image library
+//  containing Nyora's fixed generic engines, selected by validated source definitions.
 //
 //  The engine speaks the SAME JSON protocol as the cloud helper's REST endpoints, so
 //  NyoraHelper only swaps its transport (see NyoraHelper.get) — decoders/mappers in

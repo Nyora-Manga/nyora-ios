@@ -93,6 +93,8 @@ class SourceManager {
 
         loadSourcesTask = Task {
             await reloadSources()
+            await NyoraCatalogueStore.shared.activate()
+            await migrateNyoraSourcesToDataIds()
             await ensureDefaultNyoraSource()
             await migrateNyoraFavicons()
         }
@@ -107,9 +109,9 @@ class SourceManager {
     /// (which lists the helper's full ~960-source catalog like a repository).
     // Real, already-installed catalog ids (verified against /sources/catalog).
     private static let defaultNyoraSources: [(id: String, name: String, lang: String)] = [
-        ("parser:MANGADEX", "MangaDex", "multi"),
-        ("parser:ASURASCANS", "AsuraComic", "en"),
-        ("parser:FLAMECOMICS", "FlameComics", "en"),
+        ("data:mangadex", "MangaDex", "multi"),
+        ("data:asurascans", "AsuraComic", "en"),
+        ("data:batoto", "Bato.To", "multi"),
     ]
 
     /// Nyora fork: pre-install a curated default set once (first launch), only if
@@ -152,6 +154,9 @@ class SourceManager {
         lang: String,
         installOnServer: Bool = true
     ) async -> String {
+        let parserSource = parserSource.hasPrefix("data:")
+            ? parserSource
+            : NyoraSourceIdentity.canonicalDataId(parserSource)
         // already installed? (match by the bound parser source id)
         if let existing = sources.first(where: {
             UserDefaults.standard.string(forKey: "\($0.key).parserSource") == parserSource
@@ -160,7 +165,7 @@ class SourceManager {
         }
 
         let slug = parserSource
-            .replacingOccurrences(of: "parser:", with: "")
+            .replacingOccurrences(of: "data:", with: "")
             .lowercased()
         var key = "\(NyoraSourceRunner.sourceKeyPrefix).\(slug)"
         var counter = 1
@@ -194,6 +199,29 @@ class SourceManager {
         sortSources()
         NotificationCenter.default.post(name: .updateSourceList, object: nil)
         return key
+    }
+
+    /// Rebind old `parser:*`/`DD_*` installs to live catalogue rows without changing their
+    /// Aidoku source keys or manga/chapter identities.
+    private func migrateNyoraSourcesToDataIds() async {
+        let catalogue = await NyoraCatalog.fetchAll()
+        guard !catalogue.isEmpty else { return }
+        for source in sources where source.key.hasPrefix("\(NyoraSourceRunner.sourceKeyPrefix).") {
+            guard let stored = UserDefaults.standard.string(forKey: "\(source.key).parserSource"),
+                  !stored.hasPrefix("data:"),
+                  let dataId = NyoraSourceIdentity.currentDataId(for: stored, in: catalogue),
+                  let entry = catalogue.first(where: { $0.id == dataId })
+            else { continue }
+            UserDefaults.standard.set(dataId, forKey: "\(source.key).parserSource")
+            let config = CustomSourceConfig.nyora(
+                key: source.key,
+                name: entry.name,
+                server: entry.domain ?? "",
+                parserSource: dataId,
+                lang: entry.lang
+            )
+            updateCustomSource(key: source.key, config: config, updateSourceList: true)
+        }
     }
 
     /// The parser-source ids currently installed as Nyora sources.

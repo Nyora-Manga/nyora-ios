@@ -13,9 +13,35 @@ struct SourceListsView: View {
 
     @State private var loading = false
     @State private var showAddListFailAlert = false
+    @State private var catalogueURL = UserDefaults.standard.string(forKey: NyoraCatalogueStore.urlKey)
+        ?? NyoraCatalogueStore.defaultURL
+    @State private var refreshingCatalogue = false
+    @State private var catalogueMessage: String?
 
     var body: some View {
         List {
+            Section {
+                TextField("Catalogue URL", text: $catalogueURL)
+                    .keyboardType(.URL)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .onSubmit { refreshCatalogue() }
+                Button {
+                    refreshCatalogue()
+                } label: {
+                    if refreshingCatalogue {
+                        ProgressView()
+                    } else {
+                        Label("Refresh Nyora Catalogue", systemImage: "arrow.clockwise")
+                    }
+                }
+                .disabled(refreshingCatalogue)
+            } header: {
+                Text("Nyora Data Catalogue")
+            } footer: {
+                Text("Only validated source data is loaded; executable extensions and JavaScript are not accepted.")
+            }
+
             Section {
                 ForEach(sourceLists, id: \.url) { sourceList in
                     listItem(name: sourceList.name, url: sourceList.url)
@@ -57,6 +83,14 @@ struct SourceListsView: View {
         } message: {
             Text(NSLocalizedString("SOURCE_LIST_ADD_FAIL_TEXT"))
         }
+        .alert("Nyora Data Catalogue", isPresented: Binding(
+            get: { catalogueMessage != nil },
+            set: { if !$0 { catalogueMessage = nil } }
+        )) {
+            Button(NSLocalizedString("OK"), role: .cancel) {}
+        } message: {
+            Text(catalogueMessage ?? "")
+        }
         .onReceive(NotificationCenter.default.publisher(for: .updateSourceLists)) { _ in
             withAnimation {
                 loading = false
@@ -81,6 +115,20 @@ struct SourceListsView: View {
                     !sourceLists.contains(where: { $0.url == url })
                 }
             }
+        }
+    }
+
+    func refreshCatalogue() {
+        UserDefaults.standard.set(catalogueURL, forKey: NyoraCatalogueStore.urlKey)
+        refreshingCatalogue = true
+        Task {
+            do {
+                let entries = try await NyoraCatalogueStore.shared.refresh()
+                catalogueMessage = "Loaded \(entries.count) supported sources."
+            } catch {
+                catalogueMessage = error.localizedDescription
+            }
+            refreshingCatalogue = false
         }
     }
 

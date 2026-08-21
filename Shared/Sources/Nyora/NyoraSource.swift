@@ -2,8 +2,8 @@
 //  NyoraSource.swift
 //  Aidoku
 //
-//  Per-source runner backed by the ON-DEVICE parser engine (NyoraLocalEngine, GraalVM).
-//  There is no cloud parser server — each parser source (parser:MANGADEX, …) becomes its
+//  Per-source runner backed by the ON-DEVICE data-driven engine (NyoraLocalEngine, GraalVM).
+//  There is no cloud parser server — each catalogue source (data:mangadex, …) becomes its
 //  own Aidoku source whose Popular/Latest/search/details/pages run locally in-process via
 //  the same `sources/*` + `manga/*` JSON protocol. Modeled on KomgaSourceRunner.
 //
@@ -15,12 +15,62 @@ import Foundation
 import UIKit
 #endif
 
+/// Canonical data-source identity plus the retired parser name used only at sync/Mihon boundaries.
+enum NyoraSourceIdentity {
+    static func canonicalDataId(_ value: String) -> String {
+        let bare = unwrap(value)
+        let canonical = switch bare.lowercased() {
+            case "asurascans_us": "asurascans"
+            case "komikindo-info": "mangasusuku"
+            default: bare.lowercased()
+        }
+        return "data:\(canonical)"
+    }
+
+    static func legacyParserId(_ value: String) -> String {
+        let bare = unwrap(value)
+        let name = switch bare.lowercased() {
+            case "manganelo": "MANGANELO_COM"
+            case "mangafire_es_la": "MANGAFIRE_ESLA"
+            case "mangafire_pt_br": "MANGAFIRE_PTBR"
+            case "maid-id": "MAID_ID"
+            case "shiro-doujin": "SHIRO_DOUJIN"
+            case "komikindo-info", "mangasusuku": "KOMIKINDO_INFO"
+            case "mangabat": "HMANGABAT"
+            case "asurascans": "ASURASCANS_US"
+            case "webtoons": "WEBTOONS_EN"
+            default: bare.uppercased()
+        }
+        return "parser:\(name)"
+    }
+
+    static func currentDataId(for value: String, in catalogue: [NyoraCatalogEntry]) -> String? {
+        let legacy = legacyParserId(value)
+        return catalogue.first { legacyParserId($0.id) == legacy }?.id
+    }
+
+    private static func unwrap(_ value: String) -> String {
+        var result = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        for _ in 0..<4 {
+            let previous = result
+            for prefix in ["JS_data:", "parser:", "script:", "data:", "DD_", "JS_"]
+                where result.hasPrefix(prefix) {
+                result.removeFirst(prefix.count)
+            }
+            if result == previous {
+                break
+            }
+        }
+        return result
+    }
+}
+
 // MARK: - Source factory
 
 extension AidokuRunner.Source {
     /// Build an Aidoku source for a SINGLE Nyora parser source.
     /// - key: unique Aidoku source key ("nyora.<slug>").
-    /// - parserSource: the helper's source id, e.g. "parser:MANGADEX".
+    /// - parserSource: the helper's source id, e.g. "data:mangadex".
     /// - lang: catalog language code (drives the source's language + details flag).
     static func nyora(
         key: String,
@@ -68,7 +118,7 @@ actor NyoraSourceRunner: Runner {
     let sourceKey: String
     private let name: String
     private let lang: String
-    /// The helper source id this Aidoku source is bound to, e.g. "parser:MANGADEX".
+    /// The helper source id this Aidoku source is bound to, e.g. "data:mangadex".
     private let parserSource: String
     private let helper: NyoraHelper
 
@@ -318,6 +368,13 @@ actor NyoraHelper {
         return res.entries
     }
 
+    func replaceCatalogue(json: String) async throws -> [NyoraCatalogEntry] {
+        let res: NyoraCatalogResponse = try await get(
+            "sources/catalogue", items: [.init(name: "json", value: json)]
+        )
+        return res.entries
+    }
+
     /// Parsers are always resident in the local engine — nothing to install.
     func install(_ parserSource: String) async {}
 
@@ -334,6 +391,50 @@ actor NyoraHelper {
     nonisolated func rewriteImageHost(_ raw: String) -> String { raw }
 }
 
+/// Activates a validated cached catalogue immediately, then refreshes the user-selected HTTPS
+/// repository at most once per day. Invalid downloads never replace the working snapshot/cache.
+actor NyoraCatalogueStore {
+    static let shared = NyoraCatalogueStore()
+    static let urlKey = "Nyora.catalogueURL"
+    static let defaultURL = "https://raw.githubusercontent.com/Nyora-Manga/nyora-data-driven/main/catalogue.json"
+
+    private let helper = NyoraHelper()
+    private let cacheURL = FileManager.default.applicationSupportDirectory
+        .appendingPathComponent("Nyora", isDirectory: true)
+        .appendingPathComponent("catalogue.json")
+    private let refreshedKey = "Nyora.catalogueRefreshedAt"
+
+    func activate(forceRefresh: Bool = false) async {
+        if let cached = try? String(contentsOf: cacheURL, encoding: .utf8) {
+            _ = try? await helper.replaceCatalogue(json: cached)
+        }
+        let last = UserDefaults.standard.object(forKey: refreshedKey) as? Date ?? .distantPast
+        guard forceRefresh || Date().timeIntervalSince(last) >= 24 * 60 * 60 else { return }
+        _ = try? await refresh()
+    }
+
+    @discardableResult
+    func refresh() async throws -> [NyoraCatalogEntry] {
+        let raw = UserDefaults.standard.string(forKey: Self.urlKey) ?? Self.defaultURL
+        guard let url = URL(string: raw), url.scheme == "https", url.user == nil,
+              url.password == nil, url.fragment == nil else {
+            throw SourceError.message("Catalogue URL must be a credential-free HTTPS URL.")
+        }
+        let (data, response) = try await URLSession.shared.data(from: url)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+              !data.isEmpty, data.count <= 10 * 1024 * 1024,
+              let json = String(data: data, encoding: .utf8) else {
+            throw SourceError.message("Catalogue download was invalid.")
+        }
+        let entries = try await helper.replaceCatalogue(json: json)
+        let directory = cacheURL.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try data.write(to: cacheURL, options: .atomic)
+        UserDefaults.standard.set(Date(), forKey: refreshedKey)
+        return entries
+    }
+}
+
 // MARK: - Catalog fetch (repository listing)
 
 enum NyoraCatalog {
@@ -342,26 +443,17 @@ enum NyoraCatalog {
         (try? await NyoraHelper().catalog()) ?? []
     }
 
-    /// Curated set of parser sources verified to return content (live-probed).
+    /// Curated set of bundled data-driven sources.
     /// Surfaced as "Recommended" in Add Source so users start on working sources
     /// instead of the many dead/Cloudflare-blocked catalog mirrors. Ordered.
     static let recommended: [String] = [
-        "parser:MANGADEX",
-        // ComicK dropped: cover CDN is Cloudflare-blocked (covers won't load)
-        "parser:ASURASCANS",     // AsuraComic on asurascans.com (domain override)
-        "parser:MANGAFIRE_EN",   // native JSON-API backend (custom engine service)
-        "parser:TOONILY_ME",     // "ToonDex" — native JSON-API backend (custom engine service)
-        "parser:FLAMECOMICS",
-        "parser:MANGAPILL",
-        "parser:MANGAGO",
-        "parser:TOONILY",
-        "parser:LIKEMANGA",
-        "parser:MANHUAPLUSORG",
-        "parser:MANHWATOP",
-        "parser:MANGAREAD",
-        "parser:MANGAOWL_IO",
-        "parser:MANHUAPLUS",
-        "parser:MANHUAUS",       // manhuaus.com (live, behind Cloudflare — solved on-device)
+        "data:mangadex",
+        "data:asurascans",
+        "data:batoto",
+        "data:mangago",
+        "data:MANGAPILL",
+        "data:WEBTOONS",
+        "data:WEEBCENTRAL",
     ]
 }
 
@@ -416,7 +508,7 @@ private struct NyoraPage: Decodable, Sendable {
 
 /// One entry in the helper's source catalog (a repository listing row).
 struct NyoraCatalogEntry: Decodable, Sendable, Identifiable, Hashable {
-    let id: String       // "parser:MANGADEX"
+    let id: String       // "data:mangadex"
     let name: String
     let lang: String
     /// Whether this source is adult-only. Missing in older catalog payloads → false.
@@ -521,90 +613,4 @@ private extension NyoraChapter {
             thumbnail: nil
         )
     }
-}
-
-// MARK: - Hidden sources (android parity)
-
-/// Sources hidden from the Add-Source catalog. Ported 1:1 from nyora-android's
-/// `SourcePatches.DEAD_SOURCES` (this app is android's port) so iOS shows the SAME set of sources
-/// android does — dead domains with no working same-CMS successor — MINUS `TOONILY_ME`, which iOS
-/// surfaces via its own working ToonDex custom engine service. Cloudflare-protected sources are
-/// intentionally KEPT: the on-device interactive WebView solver (NyoraCloudflareSolver) clears them.
-enum NyoraBlockedSources {
-    static let ids: Set<String> = [
-        "parser:ASURASCANS_US",
-        "parser:ASURASCANSGG",
-        "parser:ATEMPORAL",
-        "parser:AYATOON",
-        "parser:BANANA_MANGA",
-        "parser:DREAMSCAN",
-        "parser:EDSCANLATION",
-        "parser:ELEVENSCANLATOR",
-        "parser:FACTMANGA",
-        "parser:FREEMANGA",
-        "parser:FREEMANGATOP",
-        "parser:GMANGA",
-        "parser:GOURMETSCANS",
-        "parser:GUNCEL_MANGA",
-        "parser:HIKARISCAN",
-        "parser:HOIFANSUB",
-        "parser:KABUSMANGA",
-        "parser:KALANGO",
-        "parser:KORELISCANS",
-        "parser:KUMASCANS",
-        "parser:LEGENDSCANLATIONS",
-        "parser:LILYUMFANSUB",
-        "parser:MAFIAMANGA",
-        "parser:MANGAGOJO",
-        "parser:MANGAJINX",
-        "parser:MANGAKINGS",
-        "parser:MANGAKISS",
-        "parser:MANGAMATE",
-        "parser:MANGANINJA",
-        "parser:MANGAOKUTR",
-        "parser:MANGAONELOVE",
-        "parser:MANGAONLINETEAM",
-        "parser:MANGAREADCO",
-        "parser:MANGAROSE",
-        "parser:MANGASECT",
-        "parser:MANGASSCANS",
-        "parser:MANGATX_GG",
-        "parser:MANGA_MANHUA",
-        "parser:MANHUAES",
-        "parser:MANHUAGA",
-        "parser:MANHUAGOLD",
-        "parser:MANHUASCAN",
-        "parser:MANHWAKU",
-        "parser:MANHWASCO",
-        "parser:MANJANOON",
-        "parser:MOONWITCHINLOVESCAN",
-        "parser:MURIMSCAN",
-        "parser:NEWTRUYEN",
-        "parser:NIRVANASCAN",
-        "parser:NORTEROSE",
-        "parser:NOVELMIC",
-        "parser:RAYSSCAN",
-        "parser:READER_EVILFLOWERS",
-        "parser:REAPERCOMICS",
-        "parser:RUAHAPCHANHDAY",
-        "parser:SECTSCANS",
-        "parser:SEINAGI",
-        "parser:SHOOTINGSTARSCANS",
-        "parser:SITEMANGA",
-        "parser:SSREADING",
-        "parser:SWEETSCAN",
-        "parser:TATAKAE_SCANS",
-        "parser:TAURUSMANGA",
-        "parser:TCBSCANSMANGA",
-        "parser:TECNOSCANS",
-        "parser:TIMENAIGHT",
-        "parser:TRADUCCIONESAMISTOSAS",
-        "parser:TYRANTSCANS",
-        "parser:WEBTOONTR",
-        "parser:WINTERSCAN",
-        "parser:ZANDYNOFANSUB",
-        "parser:ZENITHSCANS",
-        "parser:ZINCHANMANGA_NET",
-        "parser:ZIN_MANGA_COM",
-    ]
 }

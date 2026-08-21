@@ -195,6 +195,13 @@ struct MihonBackupTests {
         #expect(MihonSourceBridge.mihonSource(for: "") == nil)
     }
 
+    @Test func dataDrivenIdsKeepTheirLegacyMihonBoundary() {
+        #expect(NyoraSourceIdentity.canonicalDataId("parser:MANGADEX") == "data:mangadex")
+        #expect(NyoraSourceIdentity.legacyParserId("data:asurascans") == "parser:ASURASCANS_US")
+        #expect(NyoraSourceIdentity.legacyParserId("data:WEBTOONS") == "parser:WEBTOONS_EN")
+        #expect(MihonSourceBridge.mihonSource(for: "data:mangadex", lang: "en") != nil)
+    }
+
     // MARK: - Namespacing (shared with the JVM implementation)
 
     @Test func mihonRowSourceIdsSurviveTheSyncWireFormat() {
