@@ -1,642 +1,451 @@
-//
-//  BackupManager.swift
-//  Aidoku
-//
-//  Created by Skitty on 2/26/22.
-//
-
 import BackgroundTasks
+import CryptoKit
 import Foundation
 
-#if canImport(UIKit)
-import UIKit
-#endif
+struct NyoraBackupExportResult: Sendable {
+    let bytes: Data
+    let snapshot: NyoraBackupSnapshot
+}
+
+struct NyoraBackupOperations: Sendable {
+    let export: @Sendable (_ archiveID: String, _ observedAt: String) async throws -> NyoraBackupExportResult
+    let plan: @Sendable (_ bytes: Data, _ mode: NyoraRestoreMode, _ observedAt: String) async throws -> NyoraRestorePlan
+    let apply: @Sendable (_ bytes: Data, _ mode: NyoraRestoreMode, _ observedAt: String) async throws -> NyoraRestorePlan
+
+    static let live: NyoraBackupOperations = {
+        let repository = NyoraCoreDataBackupRepository(
+            container: CoreDataManager.shared.container,
+            bookmarkSink: NyoraApplicationBookmarkSink.shared,
+            syncBarrier: NyoraIOSSyncBarrier.shared
+        )
+        return NyoraBackupOperations(
+            export: { archiveID, observedAt in
+                let result = try await repository.export(archiveID: archiveID, observedAt: observedAt)
+                return .init(bytes: result.bytes, snapshot: result.snapshot)
+            },
+            plan: { bytes, mode, observedAt in
+                try await repository.plan(bytes: bytes, mode: mode, observedAt: observedAt)
+            },
+            apply: { bytes, mode, observedAt in
+                try await repository.apply(bytes: bytes, mode: mode, observedAt: observedAt)
+            }
+        )
+    }()
+}
+
+struct NyoraBackupFile: Identifiable, Equatable, Sendable {
+    let url: URL
+    let bytes: Data
+    let snapshot: NyoraBackupSnapshot
+    let automatic: Bool
+
+    var id: URL { url }
+    var date: Date { NyoraBackupDate.parse(snapshot.createdAt) ?? .distantPast }
+    var displayName: String? {
+        let value = url.deletingPathExtension().lastPathComponent
+        guard !value.hasPrefix("nyora_") else { return nil }
+        return value
+    }
+}
+
+actor NyoraBackupRestoreSession {
+    enum Phase: Equatable, Sendable {
+        case empty
+        case planning
+        case ready
+        case applying
+        case applied
+        case failed
+    }
+
+    enum FlowError: Swift.Error, Equatable {
+        case previewRequired
+        case replaceConfirmationRequired
+        case staleOperation
+        case operationInProgress
+    }
+
+    struct State: Equatable, Sendable {
+        var phase: Phase = .empty
+        var bufferedBytes: Data?
+        var mode: NyoraRestoreMode = .merge
+        var plan: NyoraRestorePlan?
+        var appliedPlan: NyoraRestorePlan?
+        var errorDescription: String?
+
+        var requiresReplaceConfirmation: Bool { mode == .replace && plan != nil }
+    }
+
+    private let operations: NyoraBackupOperations
+    private let observedAt: @Sendable () -> String
+    private var generation = 0
+    private(set) var state = State()
+
+    init(
+        operations: NyoraBackupOperations = .live,
+        observedAt: @escaping @Sendable () -> String = { NyoraBackupDate.string(.now) }
+    ) {
+        self.operations = operations
+        self.observedAt = observedAt
+    }
+
+    @discardableResult
+    func preview(bytes: Data) async throws -> NyoraRestorePlan {
+        guard state.phase != .applying else { throw FlowError.operationInProgress }
+        generation += 1
+        let token = generation
+        state = State(phase: .planning, bufferedBytes: bytes, mode: .merge)
+        return try await runPlan(bytes: bytes, mode: .merge, token: token)
+    }
+
+    @discardableResult
+    func select(mode: NyoraRestoreMode) async throws -> NyoraRestorePlan {
+        guard state.phase != .applying else { throw FlowError.operationInProgress }
+        guard let bytes = state.bufferedBytes else { throw FlowError.previewRequired }
+        generation += 1
+        let token = generation
+        state.phase = .planning
+        state.mode = mode
+        state.plan = nil
+        state.appliedPlan = nil
+        state.errorDescription = nil
+        return try await runPlan(bytes: bytes, mode: mode, token: token)
+    }
+
+    @discardableResult
+    func apply(confirmReplace: Bool) async throws -> NyoraRestorePlan {
+        guard state.phase != .applying else { throw FlowError.operationInProgress }
+        guard let bytes = state.bufferedBytes, let preview = state.plan else {
+            throw FlowError.previewRequired
+        }
+        guard preview.mode == state.mode else { throw FlowError.previewRequired }
+        if state.mode == .replace, !confirmReplace { throw FlowError.replaceConfirmationRequired }
+        let token = generation
+        state.phase = .applying
+        state.errorDescription = nil
+        do {
+            let result = try await operations.apply(bytes, state.mode, observedAt())
+            guard token == generation else { throw FlowError.staleOperation }
+            state.phase = .applied
+            state.appliedPlan = result
+            return result
+        } catch {
+            if token == generation {
+                state.phase = .failed
+                state.errorDescription = error.localizedDescription
+            }
+            throw error
+        }
+    }
+
+    private func runPlan(bytes: Data, mode: NyoraRestoreMode, token: Int) async throws -> NyoraRestorePlan {
+        do {
+            let result = try await operations.plan(bytes, mode, observedAt())
+            guard token == generation else { throw FlowError.staleOperation }
+            state.phase = .ready
+            state.plan = result
+            return result
+        } catch {
+            if token == generation {
+                state.phase = .failed
+                state.errorDescription = error.localizedDescription
+            }
+            throw error
+        }
+    }
+}
+
+struct NyoraBookmarkPortableIdentityMap: Codable, Equatable, Sendable {
+    private var localToPortable: [String: String] = [:]
+
+    mutating func bind(portableID: String, localID: String) {
+        localToPortable[localID] = portableID
+    }
+
+    mutating func identifier(for localID: String) -> String {
+        if let existing = localToPortable[localID] { return existing }
+        let generated = Self.stableIdentifier(localID)
+        localToPortable[localID] = generated
+        return generated
+    }
+
+    func portableID(for localID: String) -> String? {
+        localToPortable[localID]
+    }
+
+    mutating func retain(localIDs: Set<String>) {
+        localToPortable = localToPortable.filter { localIDs.contains($0.key) }
+    }
+
+    private static func stableIdentifier(_ value: String) -> String {
+        var bytes = Array(SHA256.hash(data: Data("nyora-bookmark\0\(value)".utf8)).prefix(16))
+        bytes[6] = (bytes[6] & 0x0f) | 0x50
+        bytes[8] = (bytes[8] & 0x3f) | 0x80
+        return UUID(uuid: (
+            bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+            bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]
+        )).uuidString.lowercased()
+    }
+}
+
+private final class NyoraApplicationBookmarkSink: NyoraBackupBookmarkSink, @unchecked Sendable {
+    static let shared = NyoraApplicationBookmarkSink()
+
+    private static let identityKey = "Nyora.backup.bookmark-identities.v1"
+    private let lock = NSLock()
+    private var identities: NyoraBookmarkPortableIdentityMap
+
+    private init() {
+        identities = UserDefaults.standard.data(forKey: Self.identityKey)
+            .flatMap { try? JSONDecoder().decode(NyoraBookmarkPortableIdentityMap.self, from: $0) }
+            ?? .init()
+    }
+
+    func snapshot() -> [NyoraBackupBookmark] {
+        let local = onMain { NyoraBookmarkStore.shared.bookmarks }
+        lock.lock()
+        defer { lock.unlock() }
+        let portable = local.compactMap { bookmark -> NyoraBackupBookmark? in
+            guard bookmark.sourceId.hasPrefix("data:") else { return nil }
+            guard let mangaID = try? NyoraBackupIdentity.mangaID(
+                sourceID: bookmark.sourceId,
+                contentKey: bookmark.mangaId
+            ), let chapterID = try? NyoraBackupIdentity.chapterID(
+                mangaID: mangaID,
+                chapterKey: bookmark.chapterId
+            ) else { return nil }
+            return NyoraBackupBookmark(
+                id: identities.identifier(for: bookmark.id),
+                mangaID: mangaID,
+                chapterID: chapterID,
+                page: bookmark.page,
+                note: bookmark.note,
+                updatedAt: NyoraBackupDate.string(bookmark.createdAt)
+            )
+        }
+        identities.retain(localIDs: Set(local.map(\.id)))
+        persistIdentities()
+        return portable
+    }
+
+    func publish(_ rows: [NyoraBackupBookmark]) {
+        let graph = portableBookmarkGraph()
+        let restored: [(portableID: String, bookmark: NyoraBookmark)] = rows.compactMap { row in
+            guard row.deletedAt == nil,
+                  let chapterID = row.chapterID,
+                  let page = row.page,
+                  let manga = graph.manga[row.mangaID],
+                  let chapter = graph.chapter[chapterID],
+                  chapter.mangaID == row.mangaID else { return nil }
+            return (row.id, NyoraBookmark(
+                sourceId: manga.sourceID,
+                mangaId: manga.contentKey,
+                mangaTitle: manga.title,
+                mangaCover: manga.cover,
+                chapterId: chapter.chapterKey,
+                chapterTitle: chapter.title,
+                page: page,
+                note: row.note,
+                imageUrl: nil,
+                createdAt: NyoraBackupDate.parse(row.updatedAt) ?? .now
+            ))
+        }
+        lock.lock()
+        for value in restored {
+            identities.bind(portableID: value.portableID, localID: value.bookmark.id)
+        }
+        identities.retain(localIDs: Set(restored.map(\.bookmark.id)))
+        persistIdentities()
+        lock.unlock()
+        onMain {
+            let store = NyoraBookmarkStore.shared
+            store.removeIDs(Set(store.bookmarks.map(\.id)))
+            store.mergeIn(restored.map(\.bookmark))
+        }
+    }
+
+    private struct MangaValue {
+        let sourceID: String
+        let contentKey: String
+        let title: String
+        let cover: String?
+    }
+
+    private struct ChapterValue {
+        let mangaID: String
+        let chapterKey: String
+        let title: String?
+    }
+
+    private func portableBookmarkGraph() -> (manga: [String: MangaValue], chapter: [String: ChapterValue]) {
+        let context = CoreDataManager.shared.container.newBackgroundContext()
+        return context.performAndWait {
+            var manga: [String: MangaValue] = [:]
+            for object in CoreDataManager.shared.getManga(context: context) where object.sourceId.hasPrefix("data:") {
+                guard let id = try? NyoraBackupIdentity.mangaID(sourceID: object.sourceId, contentKey: object.id) else {
+                    continue
+                }
+                manga[id] = MangaValue(
+                    sourceID: object.sourceId,
+                    contentKey: object.id,
+                    title: object.title,
+                    cover: object.cover
+                )
+            }
+            var chapter: [String: ChapterValue] = [:]
+            for object in CoreDataManager.shared.getChapters(context: context) where object.sourceId.hasPrefix("data:") {
+                guard let mangaID = try? NyoraBackupIdentity.mangaID(
+                    sourceID: object.sourceId,
+                    contentKey: object.mangaId
+                ), let chapterID = try? NyoraBackupIdentity.chapterID(
+                    mangaID: mangaID,
+                    chapterKey: object.id
+                ) else { continue }
+                chapter[chapterID] = ChapterValue(
+                    mangaID: mangaID,
+                    chapterKey: object.id,
+                    title: object.title
+                )
+            }
+            return (manga, chapter)
+        }
+    }
+
+    private func persistIdentities() {
+        UserDefaults.standard.set(try? JSONEncoder().encode(identities), forKey: Self.identityKey)
+    }
+
+    private func onMain<T>(_ operation: @MainActor () -> T) -> T {
+        if Thread.isMainThread { return MainActor.assumeIsolated(operation) }
+        return DispatchQueue.main.sync { MainActor.assumeIsolated(operation) }
+    }
+}
 
 actor BackupManager {
     static let shared = BackupManager()
-
     static let directory = FileManager.default.documentDirectory.appendingPathComponent("Backups", isDirectory: true)
-
+    // SourceManager uses these only to distinguish source-owned defaults from app defaults.
+    // Backup creation does not read or serialize either list.
+    static let excludedSettingsPrefixes = ["Flag", "Data"]
+    static let allowedSettingsPrefixes = [
+        "General", "Library", "Browse", "History", "Reader", "Tracker", "Tracking",
+        "AutomaticBackups", "Downloads", "Manga", "Logs", "Search", "Token"
+    ]
     static var backupUrls: [URL] {
-        Self.directory.contentsByDateModified
+        directory.contentsByDateModified.filter { $0.pathExtension.lowercased() == "nyorabk" }
+    }
+
+    enum FileError: LocalizedError, Equatable {
+        case unsupportedExtension
+        case invalidArchive
+
+        var errorDescription: String? {
+            switch self {
+                case .unsupportedExtension: "Only Nyora .nyorabk archives are supported."
+                case .invalidArchive: "The selected Nyora backup is invalid or corrupt."
+            }
+        }
     }
 
     private static let backupTaskIdentifier = (Bundle.main.bundleIdentifier ?? "") + ".backup"
     private static let maxAutoBackups = 4
 
-    private static let excludedSettings = [
-        "Browse.sourceLists" // stored separately
-    ]
-    static let excludedSettingsPrefixes = [
-        "Flag",
-        "Data"
-    ]
-    static let allowedSettingsPrefixes = [
-        "General",
-        "Library",
-        "Browse",
-        "History",
-        "Reader",
-        "Tracker",
-        "Tracking",
-        "AutomaticBackups",
-        "Downloads",
-        "Manga",
-        "Logs",
-        "Search",
-        "Token"
-    ]
+    private let storageDirectory: URL
+    private let operations: NyoraBackupOperations
+    private let now: @Sendable () -> Date
+    private let archiveID: @Sendable () -> String
 
-    func save(backup: Backup, url: URL? = nil) {
-        Self.directory.createDirectory()
-        let encoder = PropertyListEncoder()
-        encoder.outputFormat = .binary
-        if let plist = try? encoder.encode(backup) {
-            let dateFormatter = DateFormatter()
-            dateFormatter.dateFormat = "yyyy-MM-dd_HH-mm-ss"
-            if let url = url {
-                try? plist.write(to: url)
-            } else {
-                let path = Self.directory.appendingPathComponent("nyora_\(dateFormatter.string(from: backup.date)).aib")
-                try? plist.write(to: path)
-            }
-            NotificationCenter.default.post(name: Notification.Name("updateBackupList"), object: nil)
-        }
+    init(
+        directory: URL = BackupManager.directory,
+        operations: NyoraBackupOperations = .live,
+        now: @escaping @Sendable () -> Date = { .now },
+        archiveID: @escaping @Sendable () -> String = { UUID().uuidString.lowercased() }
+    ) {
+        storageDirectory = directory
+        self.operations = operations
+        self.now = now
+        self.archiveID = archiveID
     }
 
-    func saveNewBackup(options: BackupOptions) async {
-        save(backup: await createBackup(options: options))
+    func loadBackup(at url: URL) throws -> NyoraBackupFile {
+        guard url.pathExtension.lowercased() == "nyorabk" else { throw FileError.unsupportedExtension }
+        let bytes = try Data(contentsOf: url)
+        let snapshot: NyoraBackupSnapshot
+        do { snapshot = try NyoraBackupCodec.decode(bytes) } catch { throw FileError.invalidArchive }
+        return .init(
+            url: url,
+            bytes: bytes,
+            snapshot: snapshot,
+            automatic: url.lastPathComponent.hasPrefix("nyora_auto_")
+        )
     }
 
-    func importBackup(from url: URL) -> Bool {
-        Self.directory.createDirectory()
-        var targetLocation = Self.directory.appendingPathComponent(url.lastPathComponent)
-        while targetLocation.exists {
-            targetLocation = targetLocation.deletingLastPathComponent().appendingPathComponent(
-                targetLocation.deletingPathExtension().lastPathComponent.appending("_1")
-            ).appendingPathExtension(url.pathExtension)
-        }
+    func bufferImport(from url: URL) throws -> NyoraBackupFile {
+        guard url.pathExtension.lowercased() == "nyorabk" else { throw FileError.unsupportedExtension }
         let secured = url.startAccessingSecurityScopedResource()
-        defer {
-            if secured {
-                url.stopAccessingSecurityScopedResource()
-            }
-        }
+        defer { if secured { url.stopAccessingSecurityScopedResource() } }
+        let bytes = try Data(contentsOf: url)
+        let snapshot: NyoraBackupSnapshot
+        do { snapshot = try NyoraBackupCodec.decode(bytes) } catch { throw FileError.invalidArchive }
+        try FileManager.default.createDirectory(at: storageDirectory, withIntermediateDirectories: true)
+        var target = storageDirectory.appendingPathComponent(url.lastPathComponent)
+        while FileManager.default.fileExists(atPath: target.path) { target = uniqueURL(for: target) }
+        try bytes.write(to: target, options: .atomic)
+        NotificationCenter.default.post(name: .updateBackupList, object: nil)
+        return .init(url: target, bytes: bytes, snapshot: snapshot, automatic: false)
+    }
+
+    @discardableResult
+    func importBackup(from url: URL) -> Bool {
         do {
-            try FileManager.default.copyItem(at: url, to: targetLocation)
-            NotificationCenter.default.post(name: Notification.Name("updateBackupList"), object: nil)
+            _ = try bufferImport(from: url)
             return true
         } catch {
             return false
         }
     }
 
-    struct BackupOptions {
-        var automatic: Bool = false
-        let libraryEntries: Bool
-        let history: Bool
-        let chapters: Bool
-        let tracking: Bool
-        let readingSessions: Bool
-        let updates: Bool
-        let categories: Bool
-        let settings: Bool
-        let sourceLists: Bool
-        let sensitiveSettings: Bool
+    @discardableResult
+    func createBackup(automatic: Bool = false) async throws -> NyoraBackupFile {
+        let date = now()
+        let result = try await operations.export(archiveID(), NyoraBackupDate.string(date))
+        try FileManager.default.createDirectory(at: storageDirectory, withIntermediateDirectories: true)
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd_HH-mm-ss"
+        let prefix = automatic ? "nyora_auto_" : "nyora_"
+        let url = storageDirectory
+            .appendingPathComponent(prefix + formatter.string(from: date))
+            .appendingPathExtension("nyorabk")
+        try result.bytes.write(to: url, options: .atomic)
+        NotificationCenter.default.post(name: .updateBackupList, object: nil)
+        return .init(url: url, bytes: result.bytes, snapshot: result.snapshot, automatic: automatic)
     }
 
-    func createBackup(options: BackupOptions) async -> Backup {
-        // Pre-fetch live tracker state (async / networked) so the backup captures the full
-        // canonical tracking record (status/score/progress/dates), not just the link.
-        let trackStates: [String: TrackState] = options.tracking ? await fetchTrackStates() : [:]
-
-        return await CoreDataManager.shared.container.performBackgroundTask { context in
-            let library: [BackupLibraryManga] = if options.libraryEntries {
-                CoreDataManager.shared.getLibraryManga(context: context).map {
-                    BackupLibraryManga(libraryObject: $0, skipCategories: !options.categories)
-                }
-            } else {
-                []
-            }
-            let history: [BackupHistory] = if options.history {
-                CoreDataManager.shared.getHistory(context: context).map {
-                    BackupHistory(historyObject: $0)
-                }
-            } else {
-                []
-            }
-            let manga: [BackupManga] = if options.libraryEntries {
-                CoreDataManager.shared.getManga(context: context).map {
-                    BackupManga(mangaObject: $0)
-                }
-            } else {
-                []
-            }
-            let chapters: [BackupChapter] = if options.chapters {
-                CoreDataManager.shared.getChapters(context: context).map {
-                    BackupChapter(chapterObject: $0)
-                }
-            } else {
-                []
-            }
-            let trackItems: [BackupTrackItem] = if options.tracking {
-                CoreDataManager.shared.getTracks(context: context).compactMap {
-                    let key = ($0.trackerId ?? "") + "|" + ($0.id ?? "")
-                    return BackupTrackItem(trackObject: $0, state: trackStates[key])
-                }
-            } else {
-                []
-            }
-            let sessionItems: [BackupReadingSession] = if options.readingSessions {
-                CoreDataManager.shared.getSessions(context: context).compactMap(BackupReadingSession.init)
-            } else {
-                []
-            }
-            let updateItems: [BackupUpdate] = if options.updates {
-                CoreDataManager.shared.getUpdates(context: context).compactMap(BackupUpdate.init)
-            } else {
-                []
-            }
-            let categories: [BackupCategory] = if options.categories {
-                CoreDataManager.shared.getCategories(context: context).compactMap(BackupCategory.init)
-            } else {
-                []
-            }
-            let sources: [BackupSource] = CoreDataManager.shared.getSources(context: context).compactMap(BackupSource.init)
-            let sourceLists = options.sourceLists ? SourceManager.shared.sourceListsStrings : []
-
-            let settings: [String: JsonAnyValue]? = if options.settings {
-                self.exportSettings(includeSensitive: options.sensitiveSettings, sourceKeys: sources.map(\.id))
-            } else {
-                nil
-            }
-
-            return Backup(
-                library: library,
-                history: history,
-                manga: manga,
-                chapters: chapters,
-                trackItems: trackItems,
-                readingSessions: sessionItems,
-                updates: updateItems,
-                categories: categories,
-                sources: sources,
-                sourceLists: sourceLists,
-                settings: settings,
-                date: Date.now,
-                automatic: options.automatic,
-                version: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "Unknown"
-            )
-        }
-    }
-
-    /// Fetches the live tracking state for every locally-linked, logged-in tracker so it can be
-    /// embedded in a backup. Keyed by `"<trackerId>|<remoteId>"`. Trackers that aren't logged in
-    /// or whose state can't be fetched are simply omitted (the link is still backed up).
-    private func fetchTrackStates() async -> [String: TrackState] {
-        let items: [TrackItem] = await CoreDataManager.shared.container.performBackgroundTask { context in
-            CoreDataManager.shared.getTracks(context: context).map { $0.toItem() }
-        }
-        var result: [String: TrackState] = [:]
-        for item in items {
-            guard let tracker = TrackerManager.getTracker(id: item.trackerId), tracker.isLoggedIn else { continue }
-            if let state = try? await tracker.getState(trackId: item.id) {
-                result[item.trackerId + "|" + item.id] = state
-            }
-        }
-        return result
-    }
-
-    private nonisolated func exportSettings(includeSensitive: Bool, sourceKeys: [String]) -> [String: JsonAnyValue] {
-        var allSettings = UserDefaults.standard.dictionaryRepresentation()
-
-        // filter out potentially sensitive info
-        if !includeSensitive {
-            let sensitiveKeywords = ["login", "password", "token", "auth", "cookie"]
-            for key in allSettings.keys where sensitiveKeywords.contains(where: key.lowercased().contains) {
-                allSettings.removeValue(forKey: key)
-            }
-        }
-
-        var convertedSettings: [String: JsonAnyValue] = [:]
-
-        // convert to export compatible types
-        for (key, value) in allSettings {
-            guard
-                Self.allowedSettingsPrefixes.contains(where: { key.hasPrefix($0) }) || sourceKeys.contains(where: { key.hasPrefix($0) }),
-                !Self.excludedSettings.contains(key)
-            else {
-                continue
-            }
-            if let value = value as? String {
-                convertedSettings[key] = .string(value)
-            } else if let value = value as? Int {
-                convertedSettings[key] = .int(value)
-            } else if let value = value as? Double {
-                convertedSettings[key] = .double(value)
-            } else if let value = value as? Bool {
-                convertedSettings[key] = .bool(value)
-            } else if let value = value as? [String] {
-                convertedSettings[key] = .array(value)
-            }
-        }
-
-        return convertedSettings
-    }
-
-    func renameBackup(url: URL, name: String?) {
-        guard var backup = Backup.load(from: url) else { return }
-        backup.name = name?.isEmpty ?? true ? nil : name
-        save(backup: backup, url: url)
+    func renameFile(at url: URL, name: String) throws -> URL {
+        guard url.pathExtension.lowercased() == "nyorabk" else { throw FileError.unsupportedExtension }
+        let cleaned = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return url }
+        let destination = url.deletingLastPathComponent()
+            .appendingPathComponent(cleaned)
+            .appendingPathExtension("nyorabk")
+        try FileManager.default.moveItem(at: url, to: destination)
+        NotificationCenter.default.post(name: .updateBackupList, object: nil)
+        return destination
     }
 
     func removeBackup(url: URL) {
         try? FileManager.default.removeItem(at: url)
-    }
-}
-
-// MARK: Restoring
-extension BackupManager {
-    enum BackupError: Error {
-        case manga
-        case categories
-        case library
-        case history
-        case chapters
-        case sessions
-        case updates
-        case track
-        case sources
-
-        var stringValue: String {
-            switch self {
-                case .manga: NSLocalizedString("CONTENT")
-                case .categories: NSLocalizedString("CATEGORIES")
-                case .library: NSLocalizedString("LIBRARY")
-                case .history: NSLocalizedString("HISTORY")
-                case .chapters: NSLocalizedString("CHAPTERS")
-                case .sessions: NSLocalizedString("READING_SESSIONS")
-                case .updates: NSLocalizedString("UPDATES")
-                case .track: NSLocalizedString("TRACKERS")
-                case .sources: NSLocalizedString("SOURCES")
-            }
-        }
+        NotificationCenter.default.post(name: .updateBackupList, object: nil)
     }
 
-    func restore(from backup: Backup) async {
-        await doRestore(from: backup)
-    }
-
-    @discardableResult
-    // swiftlint:disable:next cyclomatic_complexity function_body_length
-    private func doRestore(from backup: Backup) async -> Bool {
-#if !os(macOS)
-        await MainActor.run {
-            (UIApplication.shared.delegate as? AppDelegate)?.showLoadingIndicator()
-            UIApplication.shared.isIdleTimerDisabled = true
-        }
-#endif
-
-        Task {
-            // restore settings
-            if let settings = backup.settings {
-                // only restore source settings for sources installed, or built-in sources that will be added from the backup restore
-                var sourceKeyPrefixes = SourceManager.shared.sources.map { "\($0.key)." }
-                for additionalSource in backup.sources ?? [] where additionalSource.config != nil {
-                    sourceKeyPrefixes.append("\(additionalSource.id).")
-                }
-                for (key, value) in settings {
-                    let hasAllowedPrefix = Self.allowedSettingsPrefixes.contains(where: { key.hasPrefix($0) })
-                        || sourceKeyPrefixes.contains(where: { key.hasPrefix($0) })
-                    guard
-                        hasAllowedPrefix,
-                        !Self.excludedSettings.contains(key),
-                        !Self.excludedSettingsPrefixes.contains(where: { key.hasPrefix($0) })
-                    else {
-                        continue
-                    }
-                    UserDefaults.standard.set(value.toRaw(), forKey: key)
-                }
-            }
-
-            // restore source lists
-            guard let sourceLists = backup.sourceLists else { return }
-            SourceManager.shared.clearSourceLists()
-            for sourceList in sourceLists {
-                guard let sourceListURL = URL(string: sourceList) else { continue }
-                _ = await SourceManager.shared.addSourceList(url: sourceListURL)
-            }
-        }
-
-        let mangaTask = Task {
-            if let backupManga = backup.manga {
-                let result = await CoreDataManager.shared.container.performBackgroundTask { context in
-                    CoreDataManager.shared.clearManga(context: context)
-                    for item in backupManga {
-                        _ = item.toObject(context: context)
-                    }
-                    do {
-                        try context.save()
-                        return true
-                    } catch {
-                        return false
-                    }
-                }
-                if !result {
-                    throw BackupError.manga
-                }
-            }
-        }
-        let categoriesTask = Task {
-            if let backupCategories = backup.categories {
-                let result = await CoreDataManager.shared.container.performBackgroundTask { context in
-                    CoreDataManager.shared.clearCategories(context: context)
-                    for category in backupCategories {
-                        _ = category.toObject(context: context)
-                    }
-                    do {
-                        try context.save()
-                        return true
-                    } catch {
-                        return false
-                    }
-                }
-                if !result {
-                    throw BackupError.categories
-                }
-            }
-        }
-        let libraryTask = Task {
-            try await mangaTask.value
-            try await categoriesTask.value
-            if let backupLibrary = backup.library {
-                let result = await CoreDataManager.shared.container.performBackgroundTask { context in
-                    CoreDataManager.shared.clearLibrary(context: context)
-                    let mangaByKey = Dictionary(
-                        CoreDataManager.shared.getManga(context: context).map {
-                            ($0.identifier, $0)
-                        },
-                        uniquingKeysWith: { first, _ in first }
-                    )
-                    let categoryByTitle = Dictionary(
-                        CoreDataManager.shared.getCategories(context: context).compactMap { category in
-                            category.title.map { ($0, category) }
-                        },
-                        uniquingKeysWith: { first, _ in first }
-                    )
-                    for libraryBackupItem in backupLibrary {
-                        let libraryObject = libraryBackupItem.toObject(context: context)
-                        if let manga = mangaByKey[libraryBackupItem.identifier] {
-                            libraryObject.manga = manga
-                            if let categories = libraryBackupItem.categories, !categories.isEmpty {
-                                libraryObject.categories = NSSet(array: categories.compactMap { categoryByTitle[$0] })
-                            }
-                        }
-                    }
-                    do {
-                        try context.save()
-                        return true
-                    } catch {
-                        return false
-                    }
-                }
-                if !result {
-                    throw BackupError.library
-                }
-            }
-        }
-        let historyTask = Task {
-            if let backupHistory = backup.history {
-                let result = await CoreDataManager.shared.container.performBackgroundTask { context in
-                    CoreDataManager.shared.clearHistory(context: context)
-                    for item in backupHistory {
-                        _ = item.toObject(context: context)
-                    }
-                    do {
-                        try context.save()
-                        return true
-                    } catch {
-                        return false
-                    }
-                }
-                if !result {
-                    throw BackupError.history
-                }
-            }
-        }
-        let chaptersTask = Task {
-            try await historyTask.value // need to link chapters with history
-            try await libraryTask.value // need to make sure manga objects aren't being modified
-            if let backupChapters = backup.chapters {
-                let result = await CoreDataManager.shared.container.performBackgroundTask { context in
-                    CoreDataManager.shared.clearChapters(context: context)
-                    let mangaByKey = Dictionary(
-                        CoreDataManager.shared.getManga(context: context).map {
-                            ($0.identifier, $0)
-                        },
-                        uniquingKeysWith: { first, _ in first }
-                    )
-                    let historyByKey = Dictionary(
-                        CoreDataManager.shared.getHistory(context: context).map {
-                            ($0.identifier, $0)
-                        },
-                        uniquingKeysWith: { first, _ in first }
-                    )
-                    for backupChapter in backupChapters {
-                        let chapter = backupChapter.toObject(context: context)
-                        chapter.manga = mangaByKey[chapter.identifier.mangaIdentifier]
-                        chapter.history = historyByKey[chapter.identifier]
-                    }
-                    do {
-                        try context.save()
-                        return true
-                    } catch {
-                        return false
-                    }
-                }
-                if !result {
-                    throw BackupError.chapters
-                }
-            }
-        }
-        let updatesTask = Task {
-            try await chaptersTask.value // need to link updates with chapters
-            if let backupUpdates = backup.updates {
-                let result = await CoreDataManager.shared.container.performBackgroundTask { context in
-                    CoreDataManager.shared.clearUpdates(context: context)
-                    let chaptersByKey = Dictionary(
-                        CoreDataManager.shared.getChapters(context: context).map {
-                            ($0.identifier, $0)
-                        },
-                        uniquingKeysWith: { first, _ in first }
-                    )
-                    for backupUpdate in backupUpdates {
-                        let update = backupUpdate.toObject(context: context)
-                        update.chapter = chaptersByKey[update.identifier]
-                    }
-                    do {
-                        try context.save()
-                        return true
-                    } catch {
-                        return false
-                    }
-                }
-                if !result {
-                    throw BackupError.updates
-                }
-            }
-        }
-        let sessionsTask = Task {
-            try await chaptersTask.value // need to link sessions with history, after being updated by chapters
-            if let backupSessions = backup.readingSessions {
-                let result = await CoreDataManager.shared.container.performBackgroundTask { context in
-                    CoreDataManager.shared.clearSessions(context: context)
-                    let historyByKey = Dictionary(
-                        CoreDataManager.shared.getHistory(context: context).map {
-                            ($0.identifier, $0)
-                        },
-                        uniquingKeysWith: { first, _ in first }
-                    )
-                    for backupSession in backupSessions {
-                        // ensure data is valid
-                        guard backupSession.endDate > backupSession.startDate && backupSession.pagesRead > 0 else {
-                            continue
-                        }
-                        let session = backupSession.toObject(context: context)
-                        session.history = historyByKey[backupSession.identifier]
-                    }
-                    do {
-                        try context.save()
-                        return true
-                    } catch {
-                        return false
-                    }
-                }
-                if !result {
-                    throw BackupError.sessions
-                }
-            }
-        }
-        let trackTask = Task {
-            if let backupTrackItems = backup.trackItems {
-                let result = await CoreDataManager.shared.container.performBackgroundTask { context in
-                    CoreDataManager.shared.clearTracks(context: context)
-                    for item in backupTrackItems {
-                        _ = item.toObject(context: context)
-                    }
-                    do {
-                        try context.save()
-                        return true
-                    } catch {
-                        return false
-                    }
-                }
-                if !result {
-                    throw BackupError.track
-                }
-
-                // Push the backed-up canonical state back to each logged-in tracker service so
-                // the restore re-populates remote state and subsequently feeds sync
-                // (pushTracking reads live state from the tracker service).
-                for item in backupTrackItems {
-                    guard
-                        let update = item.trackUpdate,
-                        let tracker = TrackerManager.getTracker(id: item.trackerId),
-                        tracker.isLoggedIn
-                    else { continue }
-                    try? await tracker.update(trackId: item.id, update: update)
-                }
-            }
-        }
-        let sourceTask = Task {
-            if let sourceItems = backup.sources {
-                let (result, needsRefresh) = await CoreDataManager.shared.container.performBackgroundTask { context in
-                    var needsRefresh = false
-                    for item in sourceItems {
-                        guard item.config != nil else { continue }
-                        CoreDataManager.shared.removeSource(id: item.id, context: context)
-                        _ = item.toObject(context: context)
-                        needsRefresh = true
-                    }
-                    do {
-                        try context.save()
-                        return (true, needsRefresh)
-                    } catch {
-                        return (false, false)
-                    }
-                }
-                if !result {
-                    throw BackupError.sources
-                }
-                if needsRefresh {
-                    await SourceManager.shared.reloadSources()
-                }
-            }
-        }
-
-        var backupError: Error?
-
-        // wait for db changes to finish
-        do {
-            try await updatesTask.value
-            try await sessionsTask.value
-            try await trackTask.value
-            try await sourceTask.value
-        } catch {
-            backupError = error
-        }
-
-        NotificationCenter.default.post(name: .updateHistory, object: nil)
-        NotificationCenter.default.post(name: .updateTrackers, object: nil)
-        NotificationCenter.default.post(name: .updateCategories, object: nil)
-        NotificationCenter.default.post(name: .updateLibrary, object: nil)
-
-#if !os(macOS)
-        await Task { @MainActor [backupError] in
-            let delegate = UIApplication.shared.delegate as? AppDelegate
-            await delegate?.hideLoadingIndicator()
-
-            UIApplication.shared.isIdleTimerDisabled = false
-
-            if let backupError {
-                // show error alert
-                delegate?.presentAlert(
-                    title: NSLocalizedString("BACKUP_ERROR"),
-                    message: String(
-                        format: NSLocalizedString("BACKUP_ERROR_TEXT"),
-                        (backupError as? BackupError)?.stringValue ?? NSLocalizedString("UNKNOWN")
-                    )
-                )
-            } else {
-                // show missing sources alert if there are any
-                let missingSources = (backup.sources ?? []).filter {
-                    !CoreDataManager.shared.hasSource(id: $0.id)
-                }
-                if !missingSources.isEmpty {
-                    delegate?.presentAlert(
-                        title: NSLocalizedString("MISSING_SOURCES"),
-                        message: NSLocalizedString("MISSING_SOURCES_TEXT") + missingSources.map { "\n- \($0.id)" }.joined()
-                    )
-                }
-            }
-        }.value
-#endif
-
-        return backupError == nil
-    }
-}
-
-// MARK: Automatic Backups
-extension BackupManager {
     nonisolated func register() {
 #if !os(macOS) && !targetEnvironment(simulator)
-        BGTaskScheduler.shared.register(forTaskWithIdentifier: Self.backupTaskIdentifier, using: nil) { @Sendable [weak self] task in
+        BGTaskScheduler.shared.register(forTaskWithIdentifier: Self.backupTaskIdentifier, using: nil) { [weak self] task in
             guard let self, let task = task as? BGProcessingTask else { return }
-
-            Task { @Sendable in
-                await self.createAutoBackup()
-
-                task.setTaskCompleted(success: true)
+            Task {
+                let success = await self.createAutoBackup()
+                task.setTaskCompleted(success: success)
             }
         }
 #endif
@@ -649,95 +458,62 @@ extension BackupManager {
 #endif
             return
         }
-
-        let lastUpdated = Date(timeIntervalSince1970: UserDefaults.standard.double(forKey: "AutomaticBackups.lastBackup"))
+        let last = Date(timeIntervalSince1970: UserDefaults.standard.double(forKey: "AutomaticBackups.lastBackup"))
         let interval: Double = switch UserDefaults.standard.string(forKey: "AutomaticBackups.interval") {
-            case "6hours": 21600
-            case "12hours": 43200
-            case "daily": 86400
-            case "2days": 172800
-            case "weekly": 604800
-            default: 0
+            case "6hours": 21_600
+            case "12hours": 43_200
+            case "daily": 86_400
+            case "2days": 172_800
+            case "weekly": 604_800
+            default: 86_400
         }
-        let nextUpdateTime = lastUpdated + interval
-
-        if nextUpdateTime < Date.now {
-            // interval time has passed, create auto backup now
-            Task {
-                await createAutoBackup()
-            }
+        let next = last + interval
+        if next <= now() {
+            Task { _ = await createAutoBackup() }
         } else {
 #if !os(macOS) && !targetEnvironment(simulator)
-            // schedule task for the future
             let request = BGProcessingTaskRequest(identifier: Self.backupTaskIdentifier)
-            request.earliestBeginDate = nextUpdateTime
+            request.earliestBeginDate = next
             request.requiresExternalPower = false
             request.requiresNetworkConnectivity = false
-
-            do {
-                try BGTaskScheduler.shared.submit(request)
-            } catch {
-                LogManager.logger.error("Could not schedule automatic backup: \(error)")
+            do { try BGTaskScheduler.shared.submit(request) } catch {
+                LogManager.logger.error("Could not schedule automatic backup: \(error.localizedDescription)")
             }
 #endif
         }
     }
 
-    private func createAutoBackup() async {
-        guard UserDefaults.standard.bool(forKey: "AutomaticBackups.enabled") else { return }
-
-        let libraryEntries = UserDefaults.standard.bool(forKey: "AutomaticBackups.libraryEntries")
-        let history = UserDefaults.standard.bool(forKey: "AutomaticBackups.history")
-        let chapters = UserDefaults.standard.bool(forKey: "AutomaticBackups.chapters")
-        let tracking = UserDefaults.standard.bool(forKey: "AutomaticBackups.tracking")
-        let readingSessions = UserDefaults.standard.bool(forKey: "AutomaticBackups.readingSessions")
-        let updates = UserDefaults.standard.bool(forKey: "AutomaticBackups.updates")
-        let categories = UserDefaults.standard.bool(forKey: "AutomaticBackups.categories")
-        let settings = UserDefaults.standard.bool(forKey: "AutomaticBackups.settings")
-        let sourceLists = UserDefaults.standard.bool(forKey: "AutomaticBackups.sourceLists")
-        let sensitiveSettings = UserDefaults.standard.bool(forKey: "AutomaticBackups.sensitiveSettings")
-
-        await self.saveNewBackup(
-            options: .init(
-                automatic: true,
-                libraryEntries: libraryEntries,
-                history: history,
-                chapters: chapters,
-                tracking: tracking,
-                readingSessions: readingSessions,
-                updates: updates,
-                categories: categories,
-                settings: settings,
-                sourceLists: sourceLists,
-                sensitiveSettings: sensitiveSettings
-            )
-        )
-
-        // update last auto backup time
-        UserDefaults.standard.set(Date.now.timeIntervalSince1970, forKey: "AutomaticBackups.lastBackup")
-
-        cleanUpAutoBackups()
-        scheduleAutoBackup() // schedule the next one
+    @discardableResult
+    private func createAutoBackup() async -> Bool {
+        guard UserDefaults.standard.bool(forKey: "AutomaticBackups.enabled") else { return false }
+        do {
+            _ = try await createBackup(automatic: true)
+            UserDefaults.standard.set(now().timeIntervalSince1970, forKey: "AutomaticBackups.lastBackup")
+            cleanUpAutoBackups()
+            scheduleAutoBackup()
+            return true
+        } catch {
+            LogManager.logger.error("Could not create automatic backup: \(error.localizedDescription)")
+            return false
+        }
     }
 
-    // ensure we keep only the latest maxAutoBackups automatic backups
     private func cleanUpAutoBackups() {
-        var autoBackups: [(URL, Backup)] = []
-        for backupUrl in Self.backupUrls {
-            let backup = Backup.load(from: backupUrl)
-            if let backup, backup.automatic ?? false {
-                autoBackups.append((backupUrl, backup))
-            }
+        var urls = Self.backupUrls.filter { $0.lastPathComponent.hasPrefix("nyora_auto_") }
+        while urls.count > Self.maxAutoBackups {
+            guard let oldest = urls.min(by: { modificationDate($0) < modificationDate($1) }) else { break }
+            removeBackup(url: oldest)
+            urls.removeAll { $0 == oldest }
         }
-        while autoBackups.count > Self.maxAutoBackups {
-            let oldestBackup = autoBackups
-                .min { $0.1.date < $1.1.date }
-            if let oldestBackup {
-                removeBackup(url: oldestBackup.0)
-                autoBackups.removeAll { $0.0 == oldestBackup.0 }
-            } else {
-                break
-            }
-        }
+    }
+
+    private func modificationDate(_ url: URL) -> Date {
+        (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+    }
+
+    private func uniqueURL(for url: URL) -> URL {
+        url.deletingLastPathComponent()
+            .appendingPathComponent(url.deletingPathExtension().lastPathComponent + "_\(UUID().uuidString.lowercased())")
+            .appendingPathExtension("nyorabk")
     }
 }

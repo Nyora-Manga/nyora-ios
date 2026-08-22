@@ -1,75 +1,58 @@
-//
-//  BackupCreateView.swift
-//  Aidoku
-//
-//  Created by Skitty on 9/28/25.
-//
-
 import SwiftUI
 
 struct BackupCreateView: View {
-    @State private var libraryEntries = true
-    @State private var chapters = true
-    @State private var tracking = true
-    @State private var history = true
-    @State private var readingSessions = true
-    @State private var updates = false
-    @State private var categories = true
-    @State private var settings = true
-    @State private var sourceLists = true
-    @State private var sensitiveSettings = false
-
+    @State private var creating = false
+    @State private var errorMessage: String?
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         PlatformNavigationStack {
             List {
                 Section {
-                    Toggle(NSLocalizedString("LIBRARY_ENTRIES"), isOn: $libraryEntries)
-                    Toggle(NSLocalizedString("CHAPTERS"), isOn: $chapters)
-                    Toggle(NSLocalizedString("TRACKING"), isOn: $tracking)
-                    Toggle(NSLocalizedString("HISTORY"), isOn: $history)
-                    Toggle(NSLocalizedString("CATEGORIES"), isOn: $categories)
-                    Toggle(NSLocalizedString("READING_SESSIONS"), isOn: $readingSessions)
-                    Toggle(NSLocalizedString("MANGA_UPDATES"), isOn: $updates)
+                    Label("Library and categories", systemImage: "books.vertical")
+                    Label("Reading history and chapters", systemImage: "clock")
+                    Label("Bookmarks and tracking", systemImage: "bookmark")
+                    Label("Portable source preferences", systemImage: "slider.horizontal.3")
                 } header: {
-                    Text(NSLocalizedString("LIBRARY"))
-                }
-                Section {
-                    Toggle(NSLocalizedString("SETTINGS"), isOn: $settings)
-                    Toggle(NSLocalizedString("SOURCE_LISTS"), isOn: $sourceLists)
-                    Toggle(NSLocalizedString("SENSITIVE_SETTINGS"), isOn: $sensitiveSettings)
-                } header: {
-                    Text(NSLocalizedString("SETTINGS"))
+                    Text("Portable data")
+                } footer: {
+                    Text("Downloads, local files, credentials, cookies, logs, and device settings are never included.")
                 }
             }
             .navigationTitle(NSLocalizedString("CREATE_BACKUP"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    CloseButton {
-                        dismiss()
-                    }
+                    CloseButton { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    DoneButton {
-                        Task {
-                            await BackupManager.shared.saveNewBackup(options: .init(
-                                libraryEntries: libraryEntries,
-                                history: history,
-                                chapters: chapters,
-                                tracking: tracking,
-                                readingSessions: readingSessions,
-                                updates: updates,
-                                categories: categories,
-                                settings: settings,
-                                sourceLists: sourceLists,
-                                sensitiveSettings: sensitiveSettings
-                            ))
-                        }
-                        dismiss()
+                    if creating {
+                        ProgressView()
+                    } else {
+                        DoneButton { create() }
                     }
                 }
+            }
+            .alert(
+                NSLocalizedString("BACKUP_ERROR"),
+                isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })
+            ) {
+                Button(NSLocalizedString("OK"), role: .cancel) { errorMessage = nil }
+            } message: {
+                Text(errorMessage ?? NSLocalizedString("UNKNOWN"))
+            }
+        }
+    }
+
+    private func create() {
+        creating = true
+        Task {
+            do {
+                _ = try await BackupManager.shared.createBackup()
+                dismiss()
+            } catch {
+                creating = false
+                errorMessage = error.localizedDescription
             }
         }
     }
