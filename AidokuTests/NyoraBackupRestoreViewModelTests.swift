@@ -57,6 +57,26 @@ struct NyoraBackupRestoreViewModelTests {
         #expect(model.busy == false)
         #expect(model.errorMessage == nil)
     }
+
+    @Test("Cancellation does not surface as restore failure")
+    func cancellationIsSilent() async {
+        let model = NyoraBackupRestoreViewModel(
+            bytes: Data([3]),
+            session: NyoraBackupRestoreSession(
+                operations: cancellingOperations(),
+                observedAt: { timestamp }
+            )
+        )
+        await model.preview()
+
+        let task = Task { await model.apply(confirmReplace: false) }
+        task.cancel()
+        _ = await task.value
+        model.cancel()
+
+        #expect(model.busy == false)
+        #expect(model.errorMessage == nil)
+    }
 }
 
 private actor PlanRecorder {
@@ -86,6 +106,17 @@ private func staleOperations(staleMode: NyoraRestoreMode) -> NyoraBackupOperatio
             return restorePlan(mode: mode)
         },
         apply: { _, _, _ in throw ViewModelTestError.unused }
+    )
+}
+
+private func cancellingOperations() -> NyoraBackupOperations {
+    NyoraBackupOperations(
+        export: { _, _ in throw ViewModelTestError.unused },
+        plan: { _, mode, _ in restorePlan(mode: mode) },
+        apply: { _, _, _ in
+            try Task.checkCancellation()
+            throw CancellationError()
+        }
     )
 }
 

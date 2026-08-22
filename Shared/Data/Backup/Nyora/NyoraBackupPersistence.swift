@@ -21,8 +21,7 @@ protocol NyoraBackupBookmarkSink: AnyObject, Sendable {
 protocol NyoraBackupSyncBarrier {
     func enter()
     func observeMutation(in context: NSManagedObjectContext)
-    func exit(committed: Bool)
-    func scheduleReconciliation()
+    func exitAndScheduleReconciliation(committed: Bool)
 }
 
 enum NyoraBackupDate {

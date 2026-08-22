@@ -143,6 +143,14 @@ actor NyoraBackupRestoreSession {
         }
     }
 
+    func cancel() {
+        generation += 1
+        state.phase = .empty
+        state.plan = nil
+        state.appliedPlan = nil
+        state.errorDescription = nil
+    }
+
     private func runPlan(bytes: Data, mode: NyoraRestoreMode, token: Int) async throws -> NyoraRestorePlan {
         do {
             let result = try await operations.plan(bytes, mode, observedAt())

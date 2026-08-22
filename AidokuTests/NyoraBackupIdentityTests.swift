@@ -28,4 +28,16 @@ struct NyoraBackupIdentityTests {
             try NyoraBackupIdentity.requireRemoteSourceID(sourceID)
         }
     }
+
+    @Test("Active sync uses canonical data source and SHA manga identity")
+    func syncIdentity() throws {
+        #expect(try NyoraSyncIdentity.sourceID("data:mangadex") == "data:mangadex")
+        #expect(throws: NyoraSyncIdentity.Error.self) {
+            try NyoraSyncIdentity.sourceID("parser:MANGADEX")
+        }
+        #expect(
+            try NyoraSyncIdentity.mangaID(sourceID: "data:mangadex", contentKey: "/manga")
+                == NyoraBackupIdentity.mangaID(sourceID: "data:mangadex", contentKey: "/manga")
+        )
+    }
 }

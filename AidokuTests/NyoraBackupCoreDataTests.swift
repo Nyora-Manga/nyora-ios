@@ -355,6 +355,50 @@ struct NyoraBackupCoreDataTests {
         #expect(try await harness.historySources() == ["data:mangadex"])
     }
 
+    @Test("Legacy startup cleanup rolls back and retains configuration when save fails")
+    func legacyCleanupSaveFailure() async throws {
+        let harness = try await Harness()
+        try await harness.seedLegacyAliases()
+        var configurationRemoved = false
+
+        await #expect(throws: TestFailure.self) {
+            try await NyoraLegacySourceMigration.run(
+                container: harness.container,
+                aliases: ["parser:MANGADEX": sourceID],
+                save: { context in
+                    #expect(context.hasChanges)
+                    throw TestFailure.save
+                },
+                afterCommit: { configurationRemoved = true }
+            )
+        }
+
+        #expect(configurationRemoved == false)
+        #expect(try await harness.mangaSources() == ["123456789", "parser:MANGADEX"])
+    }
+
+    @Test("Cancellation immediately before save rolls back and publishes nothing")
+    func cancellationRollsBack() async throws {
+        var checks = 0
+        let harness = try await Harness(cancellationCheck: {
+            checks += 1
+            if checks == 3 { throw CancellationError() }
+        })
+
+        await #expect(throws: CancellationError.self) {
+            try await harness.repository.apply(
+                bytes: NyoraBackupCodec.encode(try snapshot()),
+                mode: .merge,
+                observedAt: timestamp
+            )
+        }
+
+        #expect(try await harness.count("Manga") == 0)
+        #expect(harness.bookmarks.publicationCount == 0)
+        #expect(harness.portableState.publicationCount == 0)
+        #expect(harness.sync.exitResults == [false])
+    }
+
     @Test("Apply holds the sync barrier and schedules exactly one reconciliation after commit")
     func syncBarrierExactlyOnce() async throws {
         let harness = try await Harness()
@@ -411,8 +455,10 @@ private final class RecordingSyncBarrier: NyoraBackupSyncBarrier, @unchecked Sen
     var onDuringApply: ((NSManagedObjectContext) -> Void)?
     func enter() { enterCount += 1 }
     func observeMutation(in context: NSManagedObjectContext) { onDuringApply?(context) }
-    func exit(committed: Bool) { exitResults.append(committed) }
-    func scheduleReconciliation() { reconciliationCount += 1 }
+    func exitAndScheduleReconciliation(committed: Bool) {
+        exitResults.append(committed)
+        if committed { reconciliationCount += 1 }
+    }
 }
 
 private final class RecordingPortableState: NyoraBackupPortableStateSink, @unchecked Sendable {
@@ -432,7 +478,10 @@ private final class Harness: @unchecked Sendable {
     let portableState = RecordingPortableState()
     let repository: NyoraCoreDataBackupRepository
 
-    init(save: @escaping NyoraCoreDataBackupRepository.Save = { try $0.save() }) async throws {
+    init(
+        save: @escaping NyoraCoreDataBackupRepository.Save = { try $0.save() },
+        cancellationCheck: @escaping NyoraCoreDataBackupRepository.CancellationCheck = { try Task.checkCancellation() }
+    ) async throws {
         guard let modelURL = Bundle(for: MangaObject.self).url(forResource: "Aidoku", withExtension: "momd"),
               let model = NSManagedObjectModel(contentsOf: modelURL) else {
             throw CocoaError(.fileNoSuchFile)
@@ -463,7 +512,8 @@ private final class Harness: @unchecked Sendable {
             bookmarkSink: bookmarks,
             portableStateSink: portableState,
             syncBarrier: sync,
-            save: save
+            save: save,
+            cancellationCheck: cancellationCheck
         )
     }
 

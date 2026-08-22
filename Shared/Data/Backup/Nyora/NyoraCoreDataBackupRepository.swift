@@ -31,8 +31,65 @@ enum NyoraCoreDataVisibility {
     }
 }
 
+enum NyoraLegacySourceMigration {
+    static func run(
+        container: NSPersistentContainer,
+        aliases: [String: String],
+        sourceConfigurations: [String: Data] = [:],
+        save: @escaping NyoraCoreDataBackupRepository.Save = { try $0.save() },
+        afterCommit: @escaping @Sendable () -> Void = {}
+    ) async throws {
+        try await container.performBackgroundTask { context in
+            do {
+                for entity in ["Manga", "Chapter", "History", "Track", "MangaUpdate"] {
+                    for object in try context.fetch(NSFetchRequest<NSManagedObject>(entityName: entity)) {
+                        guard let sourceID = object.value(forKey: "sourceId") as? String else { continue }
+                        if let canonical = aliases[sourceID], canonical.hasPrefix("data:") {
+                            object.setValue(canonical, forKey: "sourceId")
+                        } else if unresolved(sourceID) {
+                            context.delete(object)
+                        }
+                    }
+                }
+                let sources = try context.fetch(NSFetchRequest<NSManagedObject>(entityName: "Source"))
+                var canonicalSources: [String: NSManagedObject] = [:]
+                for source in sources {
+                    guard let id = source.value(forKey: "id") as? String, id.hasPrefix("data:") else { continue }
+                    canonicalSources[id] = canonicalSources[id] ?? source
+                }
+                for source in sources {
+                    guard let sourceID = source.value(forKey: "id") as? String else { continue }
+                    if let canonical = aliases[sourceID], canonical.hasPrefix("data:") {
+                        if let existing = canonicalSources[canonical], existing != source {
+                            context.delete(source)
+                        } else {
+                            source.setValue(canonical, forKey: "id")
+                            canonicalSources[canonical] = source
+                        }
+                    } else if unresolved(sourceID) {
+                        context.delete(source)
+                    }
+                }
+                for (id, configuration) in sourceConfigurations {
+                    canonicalSources[id]?.setValue(configuration as NSObject, forKey: "customSource")
+                }
+                try save(context)
+            } catch {
+                context.rollback()
+                throw error
+            }
+        }
+        afterCommit()
+    }
+
+    private static func unresolved(_ value: String) -> Bool {
+        value.hasPrefix("mihon:") || value.hasPrefix("MIHON_") || Int64(value) != nil
+    }
+}
+
 struct NyoraCoreDataBackupRepository {
     typealias Save = (NSManagedObjectContext) throws -> Void
+    typealias CancellationCheck = @Sendable () throws -> Void
 
     struct Export {
         let bytes: Data
@@ -50,19 +107,22 @@ struct NyoraCoreDataBackupRepository {
     private let portableStateSink: NyoraBackupPortableStateSink
     private let syncBarrier: NyoraBackupSyncBarrier
     private let save: Save
+    private let cancellationCheck: CancellationCheck
 
     init(
         container: NSPersistentContainer,
         bookmarkSink: NyoraBackupBookmarkSink,
         portableStateSink: NyoraBackupPortableStateSink = NyoraNoopPortableStateSink.shared,
         syncBarrier: NyoraBackupSyncBarrier,
-        save: @escaping Save = { try $0.save() }
+        save: @escaping Save = { try $0.save() },
+        cancellationCheck: @escaping CancellationCheck = { try Task.checkCancellation() }
     ) {
         self.container = container
         self.bookmarkSink = bookmarkSink
         self.portableStateSink = portableStateSink
         self.syncBarrier = syncBarrier
         self.save = save
+        self.cancellationCheck = cancellationCheck
     }
 
     func durableState() async throws -> NyoraCoreDataDurableState {
@@ -129,6 +189,7 @@ struct NyoraCoreDataBackupRepository {
         let incoming = try NyoraBackupCodec.decode(bytes)
         syncBarrier.enter()
         do {
+            try cancellationCheck()
             let result: (NyoraRestorePlan, NyoraBookmarkPublication, NyoraPortableApplicationState) = try await container.performBackgroundTask { context in
                 do {
                     let stored = try loadDurableStateIfPresent(in: context)
@@ -155,6 +216,7 @@ struct NyoraCoreDataBackupRepository {
                     var categoryMap = stored?.categoryMap ?? [:]
                     var bookmarkMap = stored?.bookmarkMap ?? [:]
                     bookmarkMap.merge(bookmarkProjection.bindings) { _, current in current }
+                    try cancellationCheck()
                     let materialized = try NyoraCoreDataMaterializer().materialize(
                         plan.preview,
                         in: context,
@@ -169,6 +231,7 @@ struct NyoraCoreDataBackupRepository {
                         in: context
                     )
                     syncBarrier.observeMutation(in: context)
+                    try cancellationCheck()
                     try save(context)
                     return (
                         plan,
@@ -186,11 +249,10 @@ struct NyoraCoreDataBackupRepository {
             }
             bookmarkSink.publish(result.1)
             portableStateSink.publish(result.2)
-            syncBarrier.exit(committed: true)
-            syncBarrier.scheduleReconciliation()
+            syncBarrier.exitAndScheduleReconciliation(committed: true)
             return result.0
         } catch {
-            syncBarrier.exit(committed: false)
+            syncBarrier.exitAndScheduleReconciliation(committed: false)
             throw error
         }
     }
@@ -257,27 +319,7 @@ struct NyoraCoreDataBackupRepository {
     }
 
     func migrateLegacyAliases(aliases: [String: String]) async throws {
-        try await container.performBackgroundTask { context in
-            for entity in ["Manga", "Chapter", "History", "Track", "MangaUpdate"] {
-                for object in try context.fetch(NSFetchRequest<NSManagedObject>(entityName: entity)) {
-                    guard let sourceID = object.value(forKey: "sourceId") as? String else { continue }
-                    if let canonical = aliases[sourceID], canonical.hasPrefix("data:") {
-                        object.setValue(canonical, forKey: "sourceId")
-                    } else if isUnresolvedLegacySource(sourceID) {
-                        context.delete(object)
-                    }
-                }
-            }
-            for object in try context.fetch(NSFetchRequest<NSManagedObject>(entityName: "Source")) {
-                guard let sourceID = object.value(forKey: "id") as? String else { continue }
-                if let canonical = aliases[sourceID], canonical.hasPrefix("data:") {
-                    object.setValue(canonical, forKey: "id")
-                } else if isUnresolvedLegacySource(sourceID) {
-                    context.delete(object)
-                }
-            }
-            try save(context)
-        }
+        try await NyoraLegacySourceMigration.run(container: container, aliases: aliases, save: save)
     }
 
     func recoverExternalState() async throws {
@@ -373,10 +415,6 @@ struct NyoraCoreDataBackupRepository {
         result.library = result.library.map { var row = $0; row.updatePolicy = nil; return row }
         result.history = result.history.map { var row = $0; row.readDurationSeconds = nil; return row }
         return result
-    }
-
-    private func isUnresolvedLegacySource(_ value: String) -> Bool {
-        value.hasPrefix("mihon:") || value.hasPrefix("MIHON_") || Int64(value) != nil
     }
 
     private func identityMap(kind: String, from objects: [NSManagedObject]) -> [String: String] {

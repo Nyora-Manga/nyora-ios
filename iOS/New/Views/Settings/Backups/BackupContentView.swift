@@ -5,6 +5,7 @@ struct BackupContentView: View {
 
     @StateObject private var model: NyoraBackupRestoreViewModel
     @State private var showReplaceConfirmation = false
+    @State private var applyTask: Task<Void, Never>?
 
     @Environment(\.dismiss) private var dismiss
 
@@ -32,9 +33,15 @@ struct BackupContentView: View {
             .navigationTitle(NSLocalizedString("BACKUP_INFO_TITLE"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { CloseButton { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) {
+                    CloseButton {
+                        cancelOperations()
+                        dismiss()
+                    }
+                }
             }
             .task { await model.preview() }
+            .onDisappear { cancelOperations() }
             .alert("Replace portable data?", isPresented: $showReplaceConfirmation) {
                 Button(NSLocalizedString("CANCEL"), role: .cancel) {}
                 Button("Replace", role: .destructive) { apply(confirmReplace: true) }
@@ -164,14 +171,22 @@ struct BackupContentView: View {
     }
 
     private func apply(confirmReplace: Bool) {
-        Task {
+        applyTask?.cancel()
+        applyTask = Task {
             if await model.apply(confirmReplace: confirmReplace) {
                 NotificationCenter.default.post(name: .updateHistory, object: nil)
                 NotificationCenter.default.post(name: .updateTrackers, object: nil)
                 NotificationCenter.default.post(name: .updateCategories, object: nil)
                 NotificationCenter.default.post(name: .updateLibrary, object: nil)
             }
+            applyTask = nil
         }
+    }
+
+    private func cancelOperations() {
+        applyTask?.cancel()
+        applyTask = nil
+        model.cancel()
     }
 }
 
@@ -232,10 +247,19 @@ final class NyoraBackupRestoreViewModel: ObservableObject {
             return true
         } catch NyoraBackupRestoreSession.FlowError.staleOperation {
             return false
+        } catch is CancellationError {
+            return false
         } catch {
             errorMessage = error.localizedDescription
             return false
         }
+    }
+
+    func cancel() {
+        operationCount = 0
+        busy = false
+        errorMessage = nil
+        Task { await session.cancel() }
     }
 
     private func beginOperation() {

@@ -16,6 +16,20 @@ import Foundation
 import UIKit
 #endif
 
+enum NyoraSyncIdentity {
+    enum Error: Swift.Error { case invalidSourceID }
+
+    static func sourceID(_ value: String) throws -> String {
+        guard value.hasPrefix("data:"), value.count > "data:".count else { throw Error.invalidSourceID }
+        return value
+    }
+
+    static func mangaID(sourceID: String, contentKey: String) throws -> String {
+        _ = try self.sourceID(sourceID)
+        return try NyoraBackupIdentity.mangaID(sourceID: sourceID, contentKey: contentKey)
+    }
+}
+
 /// Fair process-wide read/write gate shared by cloud sync and backup restore.
 /// Sync cycles are readers; a restore is the single writer. A waiting restore
 /// prevents new sync readers from starving it.
@@ -29,7 +43,6 @@ final class NyoraIOSSyncBarrier: NyoraBackupSyncBarrier, @unchecked Sendable {
     private var readers = 0
     private var waitingWriters = 0
     private var writerActive = false
-    private var committedRestoreAwaitingReconcile = false
 
     init(schedule: @escaping () -> Void) {
         self.schedule = schedule
@@ -62,20 +75,12 @@ final class NyoraIOSSyncBarrier: NyoraBackupSyncBarrier, @unchecked Sendable {
         context.processPendingChanges()
     }
 
-    func exit(committed: Bool) {
+    func exitAndScheduleReconciliation(committed: Bool) {
         condition.lock()
         writerActive = false
-        committedRestoreAwaitingReconcile = committed
         condition.broadcast()
         condition.unlock()
-    }
-
-    func scheduleReconciliation() {
-        condition.lock()
-        let shouldSchedule = committedRestoreAwaitingReconcile
-        committedRestoreAwaitingReconcile = false
-        condition.unlock()
-        if shouldSchedule { schedule() }
+        if committed { schedule() }
     }
 }
 
@@ -243,52 +248,45 @@ final class NyoraSyncClient: ObservableObject {
         return f
     }()
 
-    /// The retired parser enum name used only in the stable cross-device manga composite id.
-    nonisolated static func enumName(for sourceId: String) -> String {
-        if let stable = UserDefaults.standard.string(
-            forKey: NyoraSourceIdentity.stableLegacyNameKey(for: sourceId)
-        ), !stable.isEmpty {
-            return stable
-        }
-        if let identity = UserDefaults.standard.string(forKey: "\(sourceId).parserSource") {
-            return String(NyoraSourceIdentity.legacyParserId(identity).dropFirst("parser:".count))
-        }
-        return sourceId
-    }
-
     /// Current openable source identity written to source_ref/source_id fields.
     private nonisolated static func sourceRefName(for sourceId: String) -> String {
-        UserDefaults.standard.string(forKey: "\(sourceId).parserSource") ?? sourceId
+        (try? NyoraSyncIdentity.sourceID(sourceId)) ?? ""
     }
 
-    /// Cross-device stable manga id — byte-identical to android (`"$sourceName|$url"`) and web, so
-    /// history/favourites merge across platforms instead of duplicating.
+    /// Canonical cross-platform SHA-256 manga identity.
     private nonisolated static func mangaId(sourceId: String, mangaKey: String) -> String {
-        "\(enumName(for: sourceId))|\(mangaKey)"
+        (try? NyoraSyncIdentity.mangaID(sourceID: sourceId, contentKey: mangaKey)) ?? ""
     }
 
-    /// Split `"<EnumName>|<url>"` → (enumName, url), on the FIRST `|`.
-    private nonisolated static func splitMangaId(_ id: String) -> (name: String, key: String) {
-        if let r = id.range(of: "|") {
-            return (String(id[..<r.lowerBound]), String(id[r.upperBound...]))
+    private nonisolated static func sourceID(from row: [String: Any]) -> String? {
+        if let direct = row["source_id"] as? String, (try? NyoraSyncIdentity.sourceID(direct)) != nil {
+            return direct
         }
-        return ("", id)
+        guard let raw = row["source_ref"] as? String,
+              let data = raw.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let value = object["name"] as? String,
+              (try? NyoraSyncIdentity.sourceID(value)) != nil else { return nil }
+        return value
     }
 
-    /// enumName ("MANGADEX") → the installed Aidoku source key ("nyora.mangadex"), for resolving
-    /// pulled rows back to a local source. Built on the main actor before a CoreData background task.
-    private func installedSourceMap() -> [String: String] {
-        var map: [String: String] = [:]
-        for source in SourceManager.shared.sources {
-            let name = Self.enumName(for: source.id)
-            map[name] = source.id
-            let current = Self.sourceRefName(for: source.id)
-            map[current] = source.id
-            map[String(NyoraSourceIdentity.legacyParserId(current).dropFirst("parser:".count))] = source.id
-            // Also map the raw source id so iOS-origin rows (older composite/plain ids) still resolve.
-            map[source.id] = source.id
-        }
-        return map
+    private nonisolated static func mangaLocation(
+        id: String,
+        row: [String: Any]?,
+        installedSources: Set<String>
+    ) -> (sourceID: String, contentKey: String)? {
+        guard let row,
+              let sourceID = sourceID(from: row),
+              installedSources.contains(sourceID),
+              let contentKey = row["url"] as? String,
+              !contentKey.isEmpty,
+              mangaId(sourceId: sourceID, mangaKey: contentKey) == id else { return nil }
+        return (sourceID, contentKey)
+    }
+
+    /// Installed canonical sources available for resolving pulled rows.
+    private func installedSourceIDs() -> Set<String> {
+        Set(SourceManager.shared.sources.map(\.id).filter { $0.hasPrefix("data:") })
     }
 
     /// Build a `nyora_manga` metadata row (android/web schema) from a local MangaObject, so history
@@ -307,7 +305,7 @@ final class NyoraSyncClient: ObservableObject {
         return [
             "id": mangaId(sourceId: m.sourceId, mangaKey: m.id),
             "title": m.title,
-            "url": m.url ?? "",
+            "url": m.id,
             "public_url": m.url ?? "",
             "cover_url": m.cover ?? "",
             "large_cover_url": m.cover ?? "",
@@ -333,7 +331,8 @@ final class NyoraSyncClient: ObservableObject {
 
         let library = CoreDataManager.shared.getLibraryManga()
         for entry in library {
-            guard let m = entry.manga else { continue }
+            guard let m = entry.manga,
+                  !Self.mangaId(sourceId: m.sourceId, mangaKey: m.id).isEmpty else { continue }
             mangaRows.append(Self.mangaRow(m, now: now))
             favRows.append([
                 "manga_id": Self.mangaId(sourceId: m.sourceId, mangaKey: m.id),
@@ -357,7 +356,7 @@ final class NyoraSyncClient: ObservableObject {
             if let id = row["id"] as? String { mangaById[id] = row }
         }
         let favRows = try await select(table: "nyora_favourite", since: nil)
-        let sourceMap = installedSourceMap()
+        let installedSources = installedSourceIDs()
 
         var added = 0
         await CoreDataManager.shared.container.performBackgroundTask { context in
@@ -366,20 +365,19 @@ final class NyoraSyncClient: ObservableObject {
                     let mid = fav["manga_id"] as? String,
                     (fav["deleted_at"] as? String) == nil
                 else { continue }
-                let (name, key) = Self.splitMangaId(mid)
-                // Resolve the cross-device enum name ("MANGADEX") to an installed source; skip if
-                // the source isn't installed (can't render a readable library entry for it).
-                guard let sourceId = sourceMap[name], !key.isEmpty else { continue }
+                let row = mangaById[mid]
+                guard let location = Self.mangaLocation(id: mid, row: row, installedSources: installedSources) else { continue }
+                let sourceId = location.sourceID
+                let key = location.contentKey
                 if CoreDataManager.shared.hasLibraryManga(sourceId: sourceId, mangaId: key, context: context) {
                     continue
                 }
-                let row = mangaById[mid]
                 let manga = AidokuRunner.Manga(
                     sourceKey: sourceId,
                     key: key,
                     title: (row?["title"] as? String) ?? "",
                     cover: (row?["cover_url"] as? String) ?? (row?["large_cover_url"] as? String),
-                    url: (row?["url"] as? String).flatMap { URL(string: $0) }
+                    url: (row?["public_url"] as? String).flatMap { URL(string: $0) }
                 )
                 CoreDataManager.shared.addToLibrary(manga: manga, chapters: [], context: context)
                 added += 1
@@ -423,12 +421,17 @@ final class NyoraSyncClient: ObservableObject {
 
         var rows: [[String: Any]] = []
         for item in items {
+            guard let canonicalSource = try? NyoraSyncIdentity.sourceID(item.sourceId),
+                  let canonicalManga = try? NyoraSyncIdentity.mangaID(
+                      sourceID: canonicalSource,
+                      contentKey: item.mangaId
+                  ) else { continue }
             // Base link fields — always present.
             var row: [String: Any] = [
                 "tracker_id": item.trackerId,
                 "remote_id": item.id,
-                "source_id": item.sourceId,
-                "manga_id": item.mangaId,
+                "source_id": canonicalSource,
+                "manga_id": canonicalManga,
                 "title": item.title ?? "",
                 "chapter_offset": item.chapterOffset,
                 "comment": "",
@@ -482,12 +485,19 @@ final class NyoraSyncClient: ObservableObject {
 
         var changed = 0
         await CoreDataManager.shared.container.performBackgroundTask { context in
+            let mangaLocations = Dictionary(uniqueKeysWithValues: CoreDataManager.shared.getManga(context: context).compactMap { manga -> (String, (String, String))? in
+                guard let id = try? NyoraSyncIdentity.mangaID(sourceID: manga.sourceId, contentKey: manga.id) else { return nil }
+                return (id, (manga.sourceId, manga.id))
+            })
             for row in rows {
                 guard
                     let trackerId = row["tracker_id"] as? String, !trackerId.isEmpty,
                     let sourceId = row["source_id"] as? String,
-                    let mangaId = row["manga_id"] as? String, !mangaId.isEmpty
+                    let canonicalMangaID = row["manga_id"] as? String,
+                    let location = mangaLocations[canonicalMangaID],
+                    location.0 == sourceId
                 else { continue }
+                let mangaId = location.1
 
                 let deleted = (row["deleted_at"] as? String).map { !$0.isEmpty } ?? false
                 let exists = CoreDataManager.shared.hasTrack(
@@ -550,8 +560,9 @@ final class NyoraSyncClient: ObservableObject {
                 var manga: [[String: Any]] = []
                 var seenManga = Set<String>()
                 for h in CoreDataManager.shared.getHistory(context: context) {
-                    guard !h.sourceId.isEmpty, !h.mangaId.isEmpty, !h.chapterId.isEmpty else { continue }
+                    guard h.sourceId.hasPrefix("data:"), !h.mangaId.isEmpty, !h.chapterId.isEmpty else { continue }
                     let mid = Self.mangaId(sourceId: h.sourceId, mangaKey: h.mangaId)
+                    guard !mid.isEmpty else { continue }
                     let total = Int(h.total)
                     let page = max(Int(h.progress), 0)
                     let percent: Double = h.completed
@@ -594,7 +605,7 @@ final class NyoraSyncClient: ObservableObject {
         let mangaRows = try await select(table: "nyora_manga", since: nil)
         var mangaById: [String: [String: Any]] = [:]
         for row in mangaRows where row["id"] is String { mangaById[row["id"] as! String] = row }
-        let sourceMap = installedSourceMap()
+        let installedSources = installedSourceIDs()
 
         var changed = 0
         await CoreDataManager.shared.container.performBackgroundTask { context in
@@ -603,9 +614,13 @@ final class NyoraSyncClient: ObservableObject {
                     let mid = row["manga_id"] as? String, !mid.isEmpty,
                     let chapterId = row["chapter_id"] as? String, !chapterId.isEmpty
                 else { continue }
-                let (name, key) = Self.splitMangaId(mid)
-                let resolveName = name.isEmpty ? ((row["source_id"] as? String) ?? "") : name
-                guard let sourceId = sourceMap[resolveName], !key.isEmpty else { continue }
+                guard let location = Self.mangaLocation(
+                    id: mid,
+                    row: mangaById[mid],
+                    installedSources: installedSources
+                ) else { continue }
+                let sourceId = location.sourceID
+                let key = location.contentKey
 
                 let deleted = (row["deleted_at"] as? String).map { !$0.isEmpty } ?? false
                 let existing = CoreDataManager.shared.getHistory(
@@ -734,6 +749,7 @@ final class NyoraSyncClient: ObservableObject {
             for entry in CoreDataManager.shared.getLibraryManga(context: context) {
                 guard let m = entry.manga else { continue }
                 let mid = Self.mangaId(sourceId: m.sourceId, mangaKey: m.id)
+                guard !mid.isEmpty else { continue }
                 let categories = (entry.categories?.allObjects as? [CategoryObject]) ?? []
                 for cat in categories where !cat.group {
                     guard let title = cat.title, !title.isEmpty else { continue }
@@ -757,7 +773,12 @@ final class NyoraSyncClient: ObservableObject {
         let rows = try await select(table: "nyora_manga_category", since: nil)
         guard !rows.isEmpty else { return 0 }
 
-        let sourceMap = installedSourceMap()
+        let mangaRows = try await select(table: "nyora_manga", since: nil)
+        let mangaById = Dictionary(uniqueKeysWithValues: mangaRows.compactMap { row -> (String, [String: Any])? in
+            guard let id = row["id"] as? String else { return nil }
+            return (id, row)
+        })
+        let installedSources = installedSourceIDs()
         var changed = 0
         await CoreDataManager.shared.container.performBackgroundTask { context in
             for row in rows {
@@ -765,8 +786,9 @@ final class NyoraSyncClient: ObservableObject {
                     let mid = row["manga_id"] as? String, !mid.isEmpty,
                     let title = row["category_id"] as? String, !title.isEmpty
                 else { continue }
-                let (name, key) = Self.splitMangaId(mid)
-                guard let sourceId = sourceMap[name], !key.isEmpty else { continue }
+                guard let location = Self.mangaLocation(id: mid, row: mangaById[mid], installedSources: installedSources) else { continue }
+                let sourceId = location.sourceID
+                let key = location.contentKey
                 guard let libraryObject = CoreDataManager.shared.getLibraryManga(
                     sourceId: sourceId,
                     mangaId: key,
@@ -800,9 +822,10 @@ final class NyoraSyncClient: ObservableObject {
     func pushSourcePrefs() async throws -> Int {
         let now = Self.iso.string(from: Date())
         let pinned = Set(UserDefaults.standard.stringArray(forKey: "Browse.pinnedList") ?? [])
-        let rows: [[String: Any]] = SourceManager.shared.sources.map { source in
-            [
-                "source_id": source.id,
+        let rows: [[String: Any]] = SourceManager.shared.sources.compactMap { source in
+            guard let sourceID = try? NyoraSyncIdentity.sourceID(source.id) else { return nil }
+            return [
+                "source_id": sourceID,
                 "is_pinned": pinned.contains(source.id),
                 "is_enabled": true,
                 "updated_at": now
@@ -820,7 +843,8 @@ final class NyoraSyncClient: ObservableObject {
         var pinned = Set(UserDefaults.standard.stringArray(forKey: "Browse.pinnedList") ?? [])
         var changed = 0
         for row in rows {
-            guard let sourceId = row["source_id"] as? String, !sourceId.isEmpty else { continue }
+            guard let sourceId = row["source_id"] as? String,
+                  (try? NyoraSyncIdentity.sourceID(sourceId)) != nil else { continue }
             let isPinned = row["is_pinned"] as? Bool ?? false
             if isPinned, !pinned.contains(sourceId) {
                 pinned.insert(sourceId)
@@ -858,6 +882,8 @@ final class NyoraSyncClient: ObservableObject {
         }
         var rows: [[String: Any]] = []
         for pair in pairs {
+            let mangaID = Self.mangaId(sourceId: pair.source, mangaKey: pair.key)
+            guard !mangaID.isEmpty else { continue }
             let key = Self.readingModeKey(sourceId: pair.source, mangaKey: pair.key)
             // Only sync explicit overrides (a registered default returns nil for object(forKey:)).
             guard
@@ -865,7 +891,7 @@ final class NyoraSyncClient: ObservableObject {
                 !mode.isEmpty, mode != "default"
             else { continue }
             rows.append([
-                "manga_id": Self.mangaId(sourceId: pair.source, mangaKey: pair.key),
+                "manga_id": mangaID,
                 "reader_mode": mode,
                 "brightness": 0.0,
                 "contrast": 1.0,
@@ -884,15 +910,21 @@ final class NyoraSyncClient: ObservableObject {
         let rows = try await select(table: "nyora_manga_prefs", since: nil)
         guard !rows.isEmpty else { return 0 }
 
-        let sourceMap = installedSourceMap()
+        let mangaRows = try await select(table: "nyora_manga", since: nil)
+        let mangaById = Dictionary(uniqueKeysWithValues: mangaRows.compactMap { row -> (String, [String: Any])? in
+            guard let id = row["id"] as? String else { return nil }
+            return (id, row)
+        })
+        let installedSources = installedSourceIDs()
         var changed = 0
         for row in rows {
             guard
                 let mid = row["manga_id"] as? String, !mid.isEmpty,
                 let mode = row["reader_mode"] as? String, !mode.isEmpty
             else { continue }
-            let (name, key) = Self.splitMangaId(mid)
-            guard let sourceId = sourceMap[name], !key.isEmpty else { continue }
+            guard let location = Self.mangaLocation(id: mid, row: mangaById[mid], installedSources: installedSources) else { continue }
+            let sourceId = location.sourceID
+            let key = location.contentKey
             UserDefaults.standard.set(mode, forKey: Self.readingModeKey(sourceId: sourceId, mangaKey: key))
             changed += 1
         }
@@ -914,6 +946,7 @@ final class NyoraSyncClient: ObservableObject {
         var seenManga = Set<String>()
         for bm in bookmarks {
             let mid = Self.mangaId(sourceId: bm.sourceId, mangaKey: bm.mangaId)
+            guard !mid.isEmpty else { continue }
             bookmarkRows.append([
                 "id": "\(mid):\(bm.chapterId):\(bm.page)",
                 "manga_id": mid,
@@ -960,7 +993,7 @@ final class NyoraSyncClient: ObservableObject {
         let mangaRows = try await select(table: "nyora_manga", since: nil)
         var mangaById: [String: [String: Any]] = [:]
         for row in mangaRows where row["id"] is String { mangaById[row["id"] as! String] = row }
-        let sourceMap = installedSourceMap()
+        let installedSources = installedSourceIDs()
 
         var merged: [NyoraBookmark] = []
         var deletedIds = Set<String>()
@@ -970,8 +1003,9 @@ final class NyoraSyncClient: ObservableObject {
                 let chapterId = row["chapter_id"] as? String, !chapterId.isEmpty,
                 let page = (row["page"] as? NSNumber)?.intValue
             else { continue }
-            let (name, key) = Self.splitMangaId(mid)
-            guard let sourceId = sourceMap[name], !key.isEmpty else { continue }
+            guard let location = Self.mangaLocation(id: mid, row: mangaById[mid], installedSources: installedSources) else { continue }
+            let sourceId = location.sourceID
+            let key = location.contentKey
             let localId = "\(sourceId)\u{1}\(key)\u{1}\(chapterId)\u{1}\(page)"
 
             if (row["deleted_at"] as? String).map({ !$0.isEmpty }) ?? false {

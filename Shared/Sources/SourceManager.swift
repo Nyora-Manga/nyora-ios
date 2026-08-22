@@ -210,14 +210,21 @@ class SourceManager {
     /// Aidoku source keys or manga/chapter identities.
     private func migrateNyoraSourcesToDataIds() async {
         let catalogue = await NyoraCatalog.fetchAll()
-        guard !catalogue.isEmpty else { return }
-        var migrated = false
-        for source in sources where source.key.hasPrefix("\(NyoraSourceRunner.sourceKeyPrefix).") {
-            guard let stored = UserDefaults.standard.string(forKey: "\(source.key).parserSource"),
-                  !stored.hasPrefix("data:"),
-                  let dataId = NyoraSourceIdentity.currentDataId(for: stored, in: catalogue),
-                  let entry = catalogue.first(where: { $0.id == dataId })
-            else { continue }
+        var aliases: [String: String] = [:]
+        var configurations: [String: Data] = [:]
+        var committedSettings: [(oldKey: String, dataID: String)] = []
+        for source in sources {
+            guard let stored = UserDefaults.standard.string(forKey: "\(source.key).parserSource") else { continue }
+            let dataId = stored.hasPrefix("data:")
+                ? stored
+                : NyoraSourceIdentity.currentDataId(for: stored, in: catalogue)
+            guard let dataId, dataId.hasPrefix("data:") else { continue }
+            aliases[source.key] = dataId
+            aliases[stored] = dataId
+            guard let entry = catalogue.first(where: { $0.id == dataId }) else {
+                committedSettings.append((source.key, dataId))
+                continue
+            }
             let config = CustomSourceConfig.nyora(
                 key: dataId,
                 name: entry.name,
@@ -225,32 +232,28 @@ class SourceManager {
                 parserSource: dataId,
                 lang: entry.lang
             )
-            UserDefaults.standard.set(
-                NyoraSourceIdentity.historicalSyncName(for: stored),
-                forKey: NyoraSourceIdentity.stableLegacyNameKey(for: dataId)
+            configurations[dataId] = config.encode()
+            committedSettings.append((source.key, dataId))
+        }
+        do {
+            try await NyoraLegacySourceMigration.run(
+                container: CoreDataManager.shared.container,
+                aliases: aliases,
+                sourceConfigurations: configurations
             )
-            await CoreDataManager.shared.container.performBackgroundTask { context in
-                let oldKey = source.key
-                for entity in ["Manga", "Chapter", "History", "Track", "MangaUpdate"] {
-                    let request = NSFetchRequest<NSManagedObject>(entityName: entity)
-                    request.predicate = NSPredicate(format: "sourceId == %@", oldKey)
-                    for object in (try? context.fetch(request)) ?? [] {
-                        object.setValue(dataId, forKey: "sourceId")
-                    }
-                }
-                if let old = CoreDataManager.shared.getSource(id: oldKey, context: context) {
-                    if let existing = CoreDataManager.shared.getSource(id: dataId, context: context), existing != old {
-                        context.delete(old)
-                    } else {
-                        old.id = dataId
-                        old.customSource = config.encode() as NSObject
-                    }
-                }
-                try? context.save()
-            }
+        } catch {
+            LogManager.logger.error("Nyora source migration failed: \(error.localizedDescription)")
+            return
+        }
+        var migrated = false
+        for setting in committedSettings {
+            let oldKey = setting.oldKey
+            let dataId = setting.dataID
             UserDefaults.standard.set(dataId, forKey: "\(dataId).parserSource")
-            UserDefaults.standard.removeObject(forKey: "\(source.key).parserSource")
-            migrated = true
+            if oldKey != dataId {
+                UserDefaults.standard.removeObject(forKey: "\(oldKey).parserSource")
+                migrated = true
+            }
         }
         if migrated {
             await reloadSources()

@@ -14,7 +14,7 @@ struct NyoraBackupSyncBarrierTests {
             barrier.enter()
             restoreEntered.signal()
             releaseRestore.wait()
-            barrier.exit(committed: true)
+            barrier.exitAndScheduleReconciliation(committed: true)
         }
         #expect(restoreEntered.wait(timeout: .now() + 2) == .success)
 
@@ -37,10 +37,26 @@ struct NyoraBackupSyncBarrierTests {
             lock.unlock()
         }
         barrier.enter()
-        barrier.exit(committed: false)
+        barrier.exitAndScheduleReconciliation(committed: false)
         barrier.enter()
-        barrier.exit(committed: true)
-        barrier.scheduleReconciliation()
+        barrier.exitAndScheduleReconciliation(committed: true)
         #expect(reconciles == 1)
+    }
+
+    @Test func preservesEveryCommittedReconciliationRequest() {
+        let lock = NSLock()
+        var reconciles = 0
+        let barrier = NyoraIOSSyncBarrier {
+            lock.withLock { reconciles += 1 }
+        }
+
+        barrier.enter()
+        barrier.exitAndScheduleReconciliation(committed: true)
+        barrier.enter()
+        barrier.exitAndScheduleReconciliation(committed: true)
+        barrier.enter()
+        barrier.exitAndScheduleReconciliation(committed: false)
+
+        #expect(lock.withLock { reconciles } == 2)
     }
 }
