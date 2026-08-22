@@ -17,6 +17,11 @@ import UIKit
 class SourceManager {
     static let shared = SourceManager()
 
+    private static let reservedAppPreferencePrefixes = [
+        "Flag", "Data", "General", "Library", "Browse", "History", "Reader", "Tracker",
+        "Tracking", "AutomaticBackups", "Downloads", "Manga", "Logs", "Search", "Token"
+    ]
+
     static let directory = FileManager.default.applicationSupportDirectory.appendingPathComponent("Sources", isDirectory: true)
     static let oldDirectory = FileManager.default.documentDirectory.appendingPathComponent("Sources", isDirectory: true) // used for migration
 
@@ -745,10 +750,7 @@ extension SourceManager {
             return false
         }
 
-        let reservedPrefixes =
-            ["komga", "kavita", "local"] // built-in sources
-            + BackupManager.allowedSettingsPrefixes
-            + BackupManager.excludedSettingsPrefixes
+        let reservedPrefixes = ["komga", "kavita", "local"] + Self.reservedAppPreferencePrefixes
         let usesReservedPrefix = reservedPrefixes.contains(where: { sourceKey.hasPrefix($0) })
         guard !usesReservedPrefix else {
             return false

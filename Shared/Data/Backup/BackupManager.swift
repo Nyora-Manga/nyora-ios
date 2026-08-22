@@ -188,7 +188,7 @@ struct NyoraBookmarkPortableIdentityMap: Codable, Equatable, Sendable {
     }
 }
 
-private final class NyoraApplicationBookmarkSink: NyoraBackupBookmarkSink, @unchecked Sendable {
+final class NyoraApplicationBookmarkSink: NyoraBackupBookmarkSink, @unchecked Sendable {
     static let shared = NyoraApplicationBookmarkSink()
 
     private static let identityKey = "Nyora.backup.bookmark-identities.v1"
@@ -259,9 +259,13 @@ private final class NyoraApplicationBookmarkSink: NyoraBackupBookmarkSink, @unch
         lock.unlock()
         onMain {
             let store = NyoraBookmarkStore.shared
-            store.removeIDs(Set(store.bookmarks.map(\.id)))
+            store.removeIDs(Self.portableIDsToReplace(in: store.bookmarks))
             store.mergeIn(restored.map(\.bookmark))
         }
+    }
+
+    static func portableIDsToReplace(in bookmarks: [NyoraBookmark]) -> Set<String> {
+        Set(bookmarks.lazy.filter { $0.sourceId.hasPrefix("data:") }.map(\.id))
     }
 
     private struct MangaValue {
@@ -324,13 +328,6 @@ private final class NyoraApplicationBookmarkSink: NyoraBackupBookmarkSink, @unch
 actor BackupManager {
     static let shared = BackupManager()
     static let directory = FileManager.default.documentDirectory.appendingPathComponent("Backups", isDirectory: true)
-    // SourceManager uses these only to distinguish source-owned defaults from app defaults.
-    // Backup creation does not read or serialize either list.
-    static let excludedSettingsPrefixes = ["Flag", "Data"]
-    static let allowedSettingsPrefixes = [
-        "General", "Library", "Browse", "History", "Reader", "Tracker", "Tracking",
-        "AutomaticBackups", "Downloads", "Manga", "Logs", "Search", "Token"
-    ]
     static var backupUrls: [URL] {
         directory.contentsByDateModified.filter { $0.pathExtension.lowercased() == "nyorabk" }
     }

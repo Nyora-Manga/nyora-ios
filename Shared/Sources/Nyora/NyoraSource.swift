@@ -82,7 +82,7 @@ enum NyoraSourceIdentity {
 
 extension AidokuRunner.Source {
     /// Build an Aidoku source for a SINGLE Nyora parser source.
-    /// - key: unique Aidoku source key ("nyora.<slug>").
+    /// - key: canonical data-driven source key ("data:<catalogue-id>").
     /// - parserSource: the helper's source id, e.g. "data:mangadex".
     /// - lang: catalog language code (drives the source's language + details flag).
     static func nyora(

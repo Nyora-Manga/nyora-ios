@@ -138,6 +138,36 @@ struct NyoraBackupFileFlowTests {
         #expect(identities.portableID(for: "data:mangadex|manga|chapter|4") == nil)
         #expect(identities.portableID(for: "data:mangadex|manga|chapter|5") == allocated)
     }
+
+    @Test("Publishing portable bookmarks never removes local-only bookmarks")
+    func bookmarkPublicationBoundary() {
+        let portable = NyoraBookmark(
+            sourceId: "data:mangadex",
+            mangaId: "manga",
+            mangaTitle: "Portable",
+            mangaCover: nil,
+            chapterId: "chapter",
+            chapterTitle: "Chapter",
+            page: 3,
+            note: nil,
+            imageUrl: nil,
+            createdAt: fixedDate
+        )
+        let local = NyoraBookmark(
+            sourceId: "LOCAL",
+            mangaId: "local",
+            mangaTitle: "Local",
+            mangaCover: nil,
+            chapterId: "chapter",
+            chapterTitle: "Chapter",
+            page: 1,
+            note: nil,
+            imageUrl: nil,
+            createdAt: fixedDate
+        )
+
+        #expect(NyoraApplicationBookmarkSink.portableIDsToReplace(in: [portable, local]) == [portable.id])
+    }
 }
 
 private enum TestError: Error { case unused }
