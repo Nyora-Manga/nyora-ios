@@ -44,13 +44,16 @@ struct NyoraCoreDataMaterializer {
         let bookmarks = snapshot.bookmarks
             .filter {
                 $0.deletedAt == nil && mangaRows[$0.mangaID] != nil &&
-                    ($0.chapterID.map { chapterRows[$0] != nil } ?? true)
+                    $0.page != nil && ($0.chapterID.map { chapterRows[$0] != nil } ?? false)
             }
             .sorted { $0.id < $1.id }
-        let bookmarkIDs = Set(bookmarks.map(\.id))
-        bookmarkMap = bookmarkMap.filter { bookmarkIDs.contains($0.key) }
-        for bookmark in bookmarks where bookmarkMap[bookmark.id] == nil {
-            bookmarkMap[bookmark.id] = UUID().uuidString.lowercased()
+        for bookmark in bookmarks {
+            guard let manga = mangaRows[bookmark.mangaID],
+                  let chapterID = bookmark.chapterID,
+                  let chapter = chapterRows[chapterID],
+                  let page = bookmark.page else { continue }
+            bookmarkMap[bookmark.id] = [manga.sourceID, manga.contentKey, chapter.chapterKey, String(page)]
+                .joined(separator: "\u{1}")
         }
         return Result(
             bookmarks: bookmarks,

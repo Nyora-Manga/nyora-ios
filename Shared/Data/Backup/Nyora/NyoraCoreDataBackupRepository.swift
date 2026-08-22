@@ -72,11 +72,15 @@ struct NyoraCoreDataBackupRepository {
     }
 
     func project(archiveID: String, createdAt: String) async throws -> NyoraBackupSnapshot {
-        try await NyoraCoreDataProjector(bookmarkSink: bookmarkSink).project(
-            container: container,
-            archiveID: archiveID,
-            createdAt: createdAt
-        )
+        try await container.performBackgroundTask { context in
+            let stored = try loadDurableStateIfPresent(in: context)
+            let projection = bookmarkSink.snapshot(identityMap: stored?.bookmarkMap ?? [:])
+            return try NyoraCoreDataProjector(bookmarks: projection.rows).project(
+                context: context,
+                archiveID: archiveID,
+                createdAt: createdAt
+            )
+        }
     }
 
     /// Produces a write-free preview from the exact archive bytes and a fresh
@@ -90,13 +94,15 @@ struct NyoraCoreDataBackupRepository {
     ) async throws -> NyoraRestorePlan {
         let incoming = try NyoraBackupCodec.decode(bytes)
         return try await container.performBackgroundTask { context in
-            let live = try NyoraCoreDataProjector(bookmarkSink: bookmarkSink).project(
+            let stored = try loadDurableStateIfPresent(in: context)
+            let bookmarkProjection = bookmarkSink.snapshot(identityMap: stored?.bookmarkMap ?? [:])
+            let live = try NyoraCoreDataProjector(bookmarks: bookmarkProjection.rows).project(
                 context: context,
                 archiveID: incoming.archiveID,
                 createdAt: observedAt
             )
             let current: NyoraBackupSnapshot
-            if let stored = try loadDurableStateIfPresent(in: context) {
+            if let stored {
                 current = try NyoraBackupReconciler.reconcile(
                     durable: NyoraBackupCodec.decode(stored.archiveBytes),
                     live: live,
@@ -123,11 +129,12 @@ struct NyoraCoreDataBackupRepository {
         let incoming = try NyoraBackupCodec.decode(bytes)
         syncBarrier.enter()
         do {
-            let result: (NyoraRestorePlan, [NyoraBackupBookmark], NyoraPortableApplicationState) = try await container.performBackgroundTask { context in
+            let result: (NyoraRestorePlan, NyoraBookmarkPublication, NyoraPortableApplicationState) = try await container.performBackgroundTask { context in
                 do {
-                    let projector = NyoraCoreDataProjector(bookmarkSink: bookmarkSink)
-                    let live = try projector.project(context: context, archiveID: incoming.archiveID, createdAt: observedAt)
                     let stored = try loadDurableStateIfPresent(in: context)
+                    let bookmarkProjection = bookmarkSink.snapshot(identityMap: stored?.bookmarkMap ?? [:])
+                    let projector = NyoraCoreDataProjector(bookmarks: bookmarkProjection.rows)
+                    let live = try projector.project(context: context, archiveID: incoming.archiveID, createdAt: observedAt)
                     let current: NyoraBackupSnapshot
                     if let stored {
                         current = try NyoraBackupReconciler.reconcile(
@@ -147,6 +154,7 @@ struct NyoraCoreDataBackupRepository {
                     )
                     var categoryMap = stored?.categoryMap ?? [:]
                     var bookmarkMap = stored?.bookmarkMap ?? [:]
+                    bookmarkMap.merge(bookmarkProjection.bindings) { _, current in current }
                     let materialized = try NyoraCoreDataMaterializer().materialize(
                         plan.preview,
                         in: context,
@@ -162,7 +170,15 @@ struct NyoraCoreDataBackupRepository {
                     )
                     syncBarrier.observeMutation(in: context)
                     try save(context)
-                    return (plan, materialized.bookmarks, materialized.portableState)
+                    return (
+                        plan,
+                        .init(
+                            rows: materialized.bookmarks,
+                            identityMap: bookmarkMap,
+                            replacingLocalIDs: bookmarkProjection.localIDs
+                        ),
+                        materialized.portableState
+                    )
                 } catch {
                     context.rollback()
                     throw error
@@ -183,31 +199,46 @@ struct NyoraCoreDataBackupRepository {
         let portableState = portableStateSink.snapshot(observedAt: observedAt)
         return try await container.performBackgroundTask { context in
             try prepareForExport(portableState: portableState, observedAt: observedAt, in: context)
-            let live = try NyoraCoreDataProjector(bookmarkSink: bookmarkSink).project(
+            let stored = try loadDurableStateIfPresent(in: context)
+            let bookmarkProjection = bookmarkSink.snapshot(identityMap: stored?.bookmarkMap ?? [:])
+            let live = try NyoraCoreDataProjector(bookmarks: bookmarkProjection.rows).project(
                 context: context,
                 archiveID: archiveID,
                 createdAt: observedAt
             )
-            guard let stored = try loadDurableStateIfPresent(in: context) else {
+            guard let stored else {
                 let bytes = try NyoraBackupCodec.encode(live)
                 try writeDurableState(
                     archiveBytes: bytes,
                     baseline: structuralProjection(live),
                     categoryMap: try categoryIdentityMap(in: context),
-                    bookmarkMap: [:],
+                    bookmarkMap: bookmarkProjection.bindings,
                     in: context
                 )
                 try save(context)
                 return Export(bytes: bytes, snapshot: live)
             }
             let durable = try NyoraBackupCodec.decode(stored.archiveBytes)
+            var bookmarkMap = stored.bookmarkMap
+            bookmarkMap.merge(bookmarkProjection.bindings) { _, current in current }
             var reconciled = try NyoraBackupReconciler.reconcile(
                 durable: durable,
                 live: live,
                 baseline: stored.baseline,
                 observedAt: observedAt
             )
+            if reconciled == durable, bookmarkMap == stored.bookmarkMap {
+                return Export(bytes: stored.archiveBytes, snapshot: durable)
+            }
             if reconciled == durable {
+                try writeDurableState(
+                    archiveBytes: stored.archiveBytes,
+                    baseline: structuralProjection(live),
+                    categoryMap: try categoryIdentityMap(in: context),
+                    bookmarkMap: bookmarkMap,
+                    in: context
+                )
+                try save(context)
                 return Export(bytes: stored.archiveBytes, snapshot: durable)
             }
             reconciled.archiveID = archiveID
@@ -217,7 +248,7 @@ struct NyoraCoreDataBackupRepository {
                 archiveBytes: bytes,
                 baseline: structuralProjection(live),
                 categoryMap: try categoryIdentityMap(in: context),
-                bookmarkMap: stored.bookmarkMap,
+                bookmarkMap: bookmarkMap,
                 in: context
             )
             try save(context)
@@ -247,6 +278,26 @@ struct NyoraCoreDataBackupRepository {
             }
             try save(context)
         }
+    }
+
+    func recoverExternalState() async throws {
+        let recovery: (NyoraBookmarkPublication, NyoraPortableApplicationState) = try await container.performBackgroundTask { context in
+            let state = try loadDurableState(in: context)
+            let snapshot = try NyoraBackupCodec.decode(state.archiveBytes)
+            return (
+                .init(
+                    rows: snapshot.bookmarks.filter { $0.deletedAt == nil },
+                    identityMap: state.bookmarkMap,
+                    replacingLocalIDs: Set(state.bookmarkMap.values)
+                ),
+                .init(
+                    sources: snapshot.sources.filter { $0.deletedAt == nil },
+                    preferences: snapshot.preferences.filter { $0.deletedAt == nil }
+                )
+            )
+        }
+        bookmarkSink.publish(recovery.0)
+        portableStateSink.publish(recovery.1)
     }
 
     private func loadDurableState(in context: NSManagedObjectContext) throws -> NyoraCoreDataDurableState {

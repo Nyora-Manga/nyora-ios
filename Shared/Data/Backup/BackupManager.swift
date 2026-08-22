@@ -19,16 +19,20 @@ struct NyoraBackupOperations: Sendable {
             portableStateSink: NyoraApplicationPortableStateSink.shared,
             syncBarrier: NyoraIOSSyncBarrier.shared
         )
+        let recovery = Task { try? await repository.recoverExternalState() }
         return NyoraBackupOperations(
             export: { archiveID, observedAt in
+                _ = await recovery.result
                 let result = try await repository.export(archiveID: archiveID, observedAt: observedAt)
                 return .init(bytes: result.bytes, snapshot: result.snapshot)
             },
             plan: { bytes, mode, observedAt in
-                try await repository.plan(bytes: bytes, mode: mode, observedAt: observedAt)
+                _ = await recovery.result
+                return try await repository.plan(bytes: bytes, mode: mode, observedAt: observedAt)
             },
             apply: { bytes, mode, observedAt in
-                try await repository.apply(bytes: bytes, mode: mode, observedAt: observedAt)
+                _ = await recovery.result
+                return try await repository.apply(bytes: bytes, mode: mode, observedAt: observedAt)
             }
         )
     }()
@@ -267,30 +271,12 @@ final class NyoraApplicationPortableStateSink: NyoraBackupPortableStateSink, @un
     }
 }
 
-struct NyoraBookmarkPortableIdentityMap: Codable, Equatable, Sendable {
-    private var localToPortable: [String: String] = [:]
-
-    mutating func bind(portableID: String, localID: String) {
-        localToPortable[localID] = portableID
-    }
-
-    mutating func identifier(for localID: String) -> String {
-        if let existing = localToPortable[localID] { return existing }
-        let generated = Self.stableIdentifier(localID)
-        localToPortable[localID] = generated
-        return generated
-    }
-
-    func portableID(for localID: String) -> String? {
-        localToPortable[localID]
-    }
-
-    mutating func retain(localIDs: Set<String>) {
-        localToPortable = localToPortable.filter { localIDs.contains($0.key) }
-    }
-
-    private static func stableIdentifier(_ value: String) -> String {
+enum NyoraBookmarkIdentity {
+    static func stableIdentifier(_ value: String, discriminator: Int = 0) -> String {
         var bytes = Array(SHA256.hash(data: Data("nyora-bookmark\0\(value)".utf8)).prefix(16))
+        if discriminator != 0 {
+            bytes = Array(SHA256.hash(data: Data("nyora-bookmark\0\(value)\0\(discriminator)".utf8)).prefix(16))
+        }
         bytes[6] = (bytes[6] & 0x0f) | 0x50
         bytes[8] = (bytes[8] & 0x3f) | 0x80
         return UUID(uuid: (
@@ -303,20 +289,12 @@ struct NyoraBookmarkPortableIdentityMap: Codable, Equatable, Sendable {
 final class NyoraApplicationBookmarkSink: NyoraBackupBookmarkSink, @unchecked Sendable {
     static let shared = NyoraApplicationBookmarkSink()
 
-    private static let identityKey = "Nyora.backup.bookmark-identities.v1"
-    private let lock = NSLock()
-    private var identities: NyoraBookmarkPortableIdentityMap
+    private init() {}
 
-    private init() {
-        identities = UserDefaults.standard.data(forKey: Self.identityKey)
-            .flatMap { try? JSONDecoder().decode(NyoraBookmarkPortableIdentityMap.self, from: $0) }
-            ?? .init()
-    }
-
-    func snapshot() -> [NyoraBackupBookmark] {
+    func snapshot(identityMap: [String: String]) -> NyoraBookmarkProjection {
         let local = onMain { NyoraBookmarkStore.shared.bookmarks }
-        lock.lock()
-        defer { lock.unlock() }
+        let localToPortable = Dictionary(uniqueKeysWithValues: identityMap.map { ($0.value, $0.key) })
+        var bindings: [String: String] = [:]
         let portable = local.compactMap { bookmark -> NyoraBackupBookmark? in
             guard bookmark.sourceId.hasPrefix("data:") else { return nil }
             guard let mangaID = try? NyoraBackupIdentity.mangaID(
@@ -326,8 +304,20 @@ final class NyoraApplicationBookmarkSink: NyoraBackupBookmarkSink, @unchecked Se
                 mangaID: mangaID,
                 chapterKey: bookmark.chapterId
             ) else { return nil }
+            var portableID = localToPortable[bookmark.id]
+            var discriminator = 0
+            while portableID == nil {
+                let candidate = NyoraBookmarkIdentity.stableIdentifier(bookmark.id, discriminator: discriminator)
+                if identityMap[candidate] == nil || identityMap[candidate] == bookmark.id {
+                    portableID = candidate
+                } else {
+                    discriminator += 1
+                }
+            }
+            guard let portableID else { return nil }
+            bindings[portableID] = bookmark.id
             return NyoraBackupBookmark(
-                id: identities.identifier(for: bookmark.id),
+                id: portableID,
                 mangaID: mangaID,
                 chapterID: chapterID,
                 page: bookmark.page,
@@ -335,21 +325,24 @@ final class NyoraApplicationBookmarkSink: NyoraBackupBookmarkSink, @unchecked Se
                 updatedAt: NyoraBackupDate.string(bookmark.createdAt)
             )
         }
-        identities.retain(localIDs: Set(local.map(\.id)))
-        persistIdentities()
-        return portable
+        return .init(
+            rows: portable,
+            bindings: bindings,
+            localIDs: Set(portable.compactMap { bindings[$0.id] })
+        )
     }
 
-    func publish(_ rows: [NyoraBackupBookmark]) {
+    func publish(_ publication: NyoraBookmarkPublication) {
+        UserDefaults.standard.removeObject(forKey: "Nyora.backup.bookmark-identities.v1")
         let graph = portableBookmarkGraph()
-        let restored: [(portableID: String, bookmark: NyoraBookmark)] = rows.compactMap { row in
+        let restored: [NyoraBookmark] = publication.rows.compactMap { row in
             guard row.deletedAt == nil,
                   let chapterID = row.chapterID,
                   let page = row.page,
                   let manga = graph.manga[row.mangaID],
                   let chapter = graph.chapter[chapterID],
                   chapter.mangaID == row.mangaID else { return nil }
-            return (row.id, NyoraBookmark(
+            return NyoraBookmark(
                 sourceId: manga.sourceID,
                 mangaId: manga.contentKey,
                 mangaTitle: manga.title,
@@ -360,19 +353,12 @@ final class NyoraApplicationBookmarkSink: NyoraBackupBookmarkSink, @unchecked Se
                 note: row.note,
                 imageUrl: nil,
                 createdAt: NyoraBackupDate.parse(row.updatedAt) ?? .now
-            ))
+            )
         }
-        lock.lock()
-        for value in restored {
-            identities.bind(portableID: value.portableID, localID: value.bookmark.id)
-        }
-        identities.retain(localIDs: Set(restored.map(\.bookmark.id)))
-        persistIdentities()
-        lock.unlock()
         onMain {
             let store = NyoraBookmarkStore.shared
-            store.removeIDs(Self.portableIDsToReplace(in: store.bookmarks))
-            store.mergeIn(restored.map(\.bookmark))
+            store.removeIDs(publication.replacingLocalIDs)
+            store.mergeIn(restored)
         }
     }
 
@@ -425,10 +411,6 @@ final class NyoraApplicationBookmarkSink: NyoraBackupBookmarkSink, @unchecked Se
             }
             return (manga, chapter)
         }
-    }
-
-    private func persistIdentities() {
-        UserDefaults.standard.set(try? JSONEncoder().encode(identities), forKey: Self.identityKey)
     }
 
     private func onMain<T>(_ operation: @MainActor () -> T) -> T {

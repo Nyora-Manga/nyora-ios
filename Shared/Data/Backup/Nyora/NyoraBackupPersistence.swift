@@ -1,9 +1,21 @@
 import CoreData
 import Foundation
 
-protocol NyoraBackupBookmarkSink {
-    func snapshot() -> [NyoraBackupBookmark]
-    func publish(_ rows: [NyoraBackupBookmark])
+struct NyoraBookmarkProjection: Equatable, Sendable {
+    let rows: [NyoraBackupBookmark]
+    let bindings: [String: String]
+    let localIDs: Set<String>
+}
+
+struct NyoraBookmarkPublication: Equatable, Sendable {
+    let rows: [NyoraBackupBookmark]
+    let identityMap: [String: String]
+    let replacingLocalIDs: Set<String>
+}
+
+protocol NyoraBackupBookmarkSink: AnyObject, Sendable {
+    func snapshot(identityMap: [String: String]) -> NyoraBookmarkProjection
+    func publish(_ publication: NyoraBookmarkPublication)
 }
 
 protocol NyoraBackupSyncBarrier {

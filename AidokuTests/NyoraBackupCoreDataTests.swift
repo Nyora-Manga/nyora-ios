@@ -162,7 +162,73 @@ struct NyoraBackupCoreDataTests {
         #expect(state.baseline == incoming)
         #expect(Set(state.categoryMap.keys) == [categoryID, secondCategoryID])
         #expect(Set(state.bookmarkMap.keys) == [bookmarkID, secondBookmarkID])
+        #expect(Set(state.bookmarkMap.values).count == 2)
         #expect(Set(harness.bookmarks.rows.map(\.id)) == [bookmarkID, secondBookmarkID])
+    }
+
+    @Test("Bookmark planning is pure and consumes the durable Core Data identity map")
+    func bookmarkPlanningIsPure() async throws {
+        let harness = try await Harness()
+        let incoming = try snapshot()
+        _ = try await harness.repository.apply(
+            bytes: NyoraBackupCodec.encode(incoming),
+            mode: .merge,
+            observedAt: timestamp
+        )
+        let before = try await harness.repository.durableState()
+        let snapshotCount = harness.bookmarks.snapshotCount
+
+        _ = try await harness.repository.plan(
+            bytes: NyoraBackupCodec.encode(incoming),
+            mode: .merge,
+            observedAt: newerTimestamp
+        )
+        let after = try await harness.repository.durableState()
+
+        #expect(after.bookmarkMap == before.bookmarkMap)
+        #expect(harness.bookmarks.identityMutationCount == 0)
+        #expect(harness.bookmarks.snapshotCount == snapshotCount + 1)
+        #expect(harness.bookmarks.lastSnapshotIdentityMap == before.bookmarkMap)
+    }
+
+    @Test("Durable bookmark ledger recovers publication after restart")
+    func bookmarkCrashRecovery() async throws {
+        let harness = try await Harness()
+        _ = try await harness.repository.apply(
+            bytes: NyoraBackupCodec.encode(try snapshot()),
+            mode: .merge,
+            observedAt: timestamp
+        )
+        harness.bookmarks.rows = []
+        harness.bookmarks.liveLocalIDs = []
+        let restarted = NyoraCoreDataBackupRepository(
+            container: harness.container,
+            bookmarkSink: harness.bookmarks,
+            portableStateSink: harness.portableState,
+            syncBarrier: harness.sync
+        )
+
+        try await restarted.recoverExternalState()
+
+        #expect(harness.bookmarks.rows.map(\.id) == [bookmarkID])
+        #expect(harness.bookmarks.liveLocalIDs == Set((try await restarted.durableState()).bookmarkMap.values))
+    }
+
+    @Test("Bookmark publication preserves portable additions made after projection")
+    func concurrentBookmarkAdditionSurvivesApply() async throws {
+        let harness = try await Harness()
+        harness.bookmarks.onBeforePublish = {
+            harness.bookmarks.liveLocalIDs.insert("data:mangadex\u{1}/other\u{1}/chapter\u{1}9")
+        }
+
+        _ = try await harness.repository.apply(
+            bytes: NyoraBackupCodec.encode(try snapshot()),
+            mode: .replace,
+            observedAt: timestamp
+        )
+
+        #expect(harness.bookmarks.liveLocalIDs.contains("data:mangadex\u{1}/other\u{1}/chapter\u{1}9"))
+        #expect(harness.bookmarks.lastPublication?.replacingLocalIDs.contains("data:mangadex\u{1}/other\u{1}/chapter\u{1}9") == false)
     }
 
     @Test("A failed save rolls back mutations and does not publish bookmarks or reconcile")
@@ -313,10 +379,27 @@ private enum TestFailure: Error { case save }
 
 private final class RecordingBookmarks: NyoraBackupBookmarkSink, @unchecked Sendable {
     var rows: [NyoraBackupBookmark] = []
+    var liveLocalIDs = Set<String>()
     var publicationCount = 0
-    func snapshot() -> [NyoraBackupBookmark] { rows }
-    func publish(_ rows: [NyoraBackupBookmark]) {
-        self.rows = rows
+    var snapshotCount = 0
+    var identityMutationCount = 0
+    var lastSnapshotIdentityMap: [String: String] = [:]
+    var lastPublication: NyoraBookmarkPublication?
+    var onBeforePublish: (() -> Void)?
+    func snapshot(identityMap: [String: String]) -> NyoraBookmarkProjection {
+        snapshotCount += 1
+        lastSnapshotIdentityMap = identityMap
+        let bindings = Dictionary(uniqueKeysWithValues: rows.map { row in
+            (row.id, identityMap[row.id] ?? "local:\(row.id)")
+        })
+        return .init(rows: rows, bindings: bindings, localIDs: Set(bindings.values))
+    }
+    func publish(_ publication: NyoraBookmarkPublication) {
+        onBeforePublish?()
+        liveLocalIDs.subtract(publication.replacingLocalIDs)
+        liveLocalIDs.formUnion(publication.rows.compactMap { publication.identityMap[$0.id] })
+        self.rows = publication.rows
+        lastPublication = publication
         publicationCount += 1
     }
 }

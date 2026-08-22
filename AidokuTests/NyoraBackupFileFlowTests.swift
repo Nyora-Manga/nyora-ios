@@ -124,19 +124,16 @@ struct NyoraBackupFileFlowTests {
         #expect(try NyoraBackupCodec.decode(file.bytes).archiveID == firstArchiveID)
     }
 
-    @Test("Bookmark portable identities survive publication and absent locals are pruned")
-    func bookmarkIdentityRoundTrip() {
-        var identities = NyoraBookmarkPortableIdentityMap()
-        identities.bind(portableID: secondArchiveID, localID: "data:mangadex|manga|chapter|4")
+    @Test("Bookmark snapshot does not mutate the retired UserDefaults identity sidecar")
+    func bookmarkSnapshotIsPure() {
+        let key = "Nyora.backup.bookmark-identities.v1"
+        let marker = Data("unchanged".utf8)
+        UserDefaults.standard.set(marker, forKey: key)
+        defer { UserDefaults.standard.removeObject(forKey: key) }
 
-        #expect(identities.identifier(for: "data:mangadex|manga|chapter|4") == secondArchiveID)
-        let allocated = identities.identifier(for: "data:mangadex|manga|chapter|5")
-        #expect(UUID(uuidString: allocated) != nil)
-        #expect(identities.identifier(for: "data:mangadex|manga|chapter|5") == allocated)
+        _ = NyoraApplicationBookmarkSink.shared.snapshot(identityMap: [:])
 
-        identities.retain(localIDs: ["data:mangadex|manga|chapter|5"])
-        #expect(identities.portableID(for: "data:mangadex|manga|chapter|4") == nil)
-        #expect(identities.portableID(for: "data:mangadex|manga|chapter|5") == allocated)
+        #expect(UserDefaults.standard.data(forKey: key) == marker)
     }
 
     @Test("Publishing portable bookmarks never removes local-only bookmarks")

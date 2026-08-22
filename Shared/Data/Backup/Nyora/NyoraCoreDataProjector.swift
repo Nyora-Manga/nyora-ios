@@ -16,14 +16,14 @@ enum NyoraPortableCategoryFilter {
 }
 
 struct NyoraCoreDataProjector {
-    private let bookmarkSink: NyoraBackupBookmarkSink?
+    private let bookmarks: [NyoraBackupBookmark]
     private let appVersion: String
 
     init(
-        bookmarkSink: NyoraBackupBookmarkSink? = nil,
+        bookmarks: [NyoraBackupBookmark] = [],
         appVersion: String = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown"
     ) {
-        self.bookmarkSink = bookmarkSink
+        self.bookmarks = bookmarks
         self.appVersion = appVersion
     }
 
@@ -189,7 +189,7 @@ struct NyoraCoreDataProjector {
 
         let exportedMangaIDs = Set(manga.map(\.id))
         let exportedChapterIDs = Set(chapters.map(\.id))
-        let bookmarks = (bookmarkSink?.snapshot() ?? []).filter {
+        let bookmarks = bookmarks.filter {
             exportedMangaIDs.contains($0.mangaID) && ($0.chapterID.map(exportedChapterIDs.contains) ?? true)
         }.sorted { $0.id < $1.id }
 
