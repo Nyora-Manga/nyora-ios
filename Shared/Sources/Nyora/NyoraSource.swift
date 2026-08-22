@@ -15,7 +15,7 @@ import Foundation
 import UIKit
 #endif
 
-/// Canonical data-source identity plus the retired parser name used only at sync/Mihon boundaries.
+/// Canonical data-source identity plus retired parser aliases used only during migration.
 enum NyoraSourceIdentity {
     private static let stableLegacyNameSuffix = ".nyoraLegacySyncName"
 

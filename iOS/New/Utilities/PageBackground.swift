@@ -11,7 +11,6 @@ enum PageBackground {
     case color(UIColor)
     case gradient(CAGradientLayer)
 
-    // https://github.com/mihonapp/mihon/blob/fc2c8c06a940392161cf5110e222edbedf9b7e47/core/common/src/main/kotlin/tachiyomi/core/common/util/system/ImageUtil.kt#L333
     // swiftlint:disable:next cyclomatic_complexity
     static func choose(for image: UIImage, isLandscape: Bool) -> PageBackground {
         guard

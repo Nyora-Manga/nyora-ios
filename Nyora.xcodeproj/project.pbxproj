@@ -16,18 +16,6 @@
 		A60500000000000000000001 /* NyoraBackupPersistence.swift in Sources */ = {isa = PBXBuildFile; fileRef = A60500000000000000000011 /* NyoraBackupPersistence.swift */; };
 		A60600000000000000000001 /* NyoraCoreDataMaterializer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A60600000000000000000011 /* NyoraCoreDataMaterializer.swift */; };
 		A60700000000000000000001 /* NyoraCoreDataBackupRepository.swift in Sources */ = {isa = PBXBuildFile; fileRef = A60700000000000000000011 /* NyoraCoreDataBackupRepository.swift */; };
-		1C87E4E79A5247B3A46BE9C8 /* MihonExportSnapshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA998C77E6BC4B4EA72F9866 /* MihonExportSnapshot.swift */; };
-		463FCEBD9D4F477085F611C5 /* ActivityViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = D4D326D0A6D245EBA27A673F /* ActivityViewController.swift */; };
-		93EBC7697D85404DA1350010 /* MihonBackupCodec.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D4585FE057D46A982FB49D4 /* MihonBackupCodec.swift */; };
-		C82CEDE0C47A4D69B61BD49A /* MihonBackupImport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0E5B9061E84A4E88AE1F8750 /* MihonBackupImport.swift */; };
-		99D47530D66340538419A5E9 /* MihonBackupManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = E10DCBB4556547F9864EF079 /* MihonBackupManager.swift */; };
-		378963FC95EA43F390EA0465 /* MihonBackupModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = D017C3B6D9BE44888074038C /* MihonBackupModels.swift */; };
-		2A1E490B15EF461BA169D08B /* MihonGzip.swift in Sources */ = {isa = PBXBuildFile; fileRef = 780E5A6652CC4D9ABDE3B0CD /* MihonGzip.swift */; };
-		065BF79AB4924841B41FE8D4 /* MihonMemo.swift in Sources */ = {isa = PBXBuildFile; fileRef = 58098C82EBD14C4F92D4725F /* MihonMemo.swift */; };
-		9707797569C9434DA4073A29 /* MihonProto.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0E1A5B15CAB144A5B92A9A0E /* MihonProto.swift */; };
-		341CB121F7A74692B64A49A9 /* MihonSourceBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 62F6054E4F8E4D3A8D1AAF49 /* MihonSourceBridge.swift */; };
-		66D0BA2B083248728DF10A56 /* MihonSourceBridgeData.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2738AA5B62A4ED79705BAAA /* MihonSourceBridgeData.swift */; };
-		FBC7058D03214F7884C122FC /* MihonSourceIds.swift in Sources */ = {isa = PBXBuildFile; fileRef = 26B8DE95E6FC4412BA61598D /* MihonSourceIds.swift */; };
 		002C0AC12EC0F44D0071CE82 /* LAPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 002C0AC02EC0F44D0071CE82 /* LAPolicy.swift */; };
 		002C0AC22EC0F44D0071CE82 /* LAPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 002C0AC02EC0F44D0071CE82 /* LAPolicy.swift */; };
 		01567DD342480215B95DE060 /* ReaderControl.swift in Sources */ = {isa = PBXBuildFile; fileRef = D855E127D4FA3E40C740BF7A /* ReaderControl.swift */; };
@@ -177,8 +165,6 @@
 		FB077DAC2E7DC83100C9C214 /* SettingsTrackingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB077DAB2E7DC82E00C9C214 /* SettingsTrackingView.swift */; };
 		FB077DAE2E7DC85A00C9C214 /* BackupsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB077DAD2E7DC85800C9C214 /* BackupsView.swift */; };
 		FB077DB02E7DCFFA00C9C214 /* String+Highlight.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB077DAF2E7DCFF700C9C214 /* String+Highlight.swift */; };
-		FB0AB8942F50B98300AF1451 /* BackupCategory.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB0AB8932F50B98000AF1451 /* BackupCategory.swift */; };
-		FB0AB8952F50B98300AF1451 /* BackupCategory.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB0AB8932F50B98000AF1451 /* BackupCategory.swift */; };
 		FB0AB8A32F51FD8D00AF1451 /* FilterGroupCreateView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB0AB8A22F51FD8D00AF1451 /* FilterGroupCreateView.swift */; };
 		FB0AB8A52F52047100AF1451 /* FilterGroup.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB0AB8A42F52046F00AF1451 /* FilterGroup.swift */; };
 		FB0AB8A62F52047100AF1451 /* FilterGroup.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB0AB8A42F52046F00AF1451 /* FilterGroup.swift */; };
@@ -305,8 +291,6 @@
 		FB31AD0B27AE180300D50410 /* WasmHtml.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB31AD0A27AE180300D50410 /* WasmHtml.swift */; };
 		FB31AD0C27AE180300D50410 /* WasmHtml.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB31AD0A27AE180300D50410 /* WasmHtml.swift */; };
 		FB3737D12D17458400AB1551 /* AidokuRunner in Frameworks */ = {isa = PBXBuildFile; productRef = FB3737D02D17458400AB1551 /* AidokuRunner */; };
-		FB3D20782FA4A1A1004DAC5E /* BackupSource.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB3D20772FA4A19E004DAC5E /* BackupSource.swift */; };
-		FB3D20792FA4A1A1004DAC5E /* BackupSource.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB3D20772FA4A19E004DAC5E /* BackupSource.swift */; };
 		FB3DDA082ECE37570081232F /* SourceSearchViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB3DDA072ECE37510081232F /* SourceSearchViewController.swift */; };
 		FB3DDA0A2ECE4D3A0081232F /* SourceSearchViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB3DDA092ECE4D360081232F /* SourceSearchViewModel.swift */; };
 		FB3DDA0C2ECE60A30081232F /* SourceErrorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB3DDA0B2ECE60A20081232F /* SourceErrorView.swift */; };
@@ -470,16 +454,6 @@
 		FB716E0B283FF85400F1BB5D /* UIView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB716E0A283FF85400F1BB5D /* UIView.swift */; };
 		FB72500F27CAAC6F0037F1C9 /* BackupManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB72500E27CAAC6F0037F1C9 /* BackupManager.swift */; };
 		FB72501027CAAC6F0037F1C9 /* BackupManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB72500E27CAAC6F0037F1C9 /* BackupManager.swift */; };
-		FB72501327CAAC9F0037F1C9 /* Backup.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB72501227CAAC9F0037F1C9 /* Backup.swift */; };
-		FB72501427CAAC9F0037F1C9 /* Backup.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB72501227CAAC9F0037F1C9 /* Backup.swift */; };
-		FB72501627CAACAB0037F1C9 /* BackupManga.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB72501527CAACAB0037F1C9 /* BackupManga.swift */; };
-		FB72501727CAACAB0037F1C9 /* BackupManga.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB72501527CAACAB0037F1C9 /* BackupManga.swift */; };
-		FB72501927CAACB70037F1C9 /* BackupLibraryManga.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB72501827CAACB60037F1C9 /* BackupLibraryManga.swift */; };
-		FB72501A27CAACB70037F1C9 /* BackupLibraryManga.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB72501827CAACB60037F1C9 /* BackupLibraryManga.swift */; };
-		FB72501C27CAACC00037F1C9 /* BackupChapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB72501B27CAACC00037F1C9 /* BackupChapter.swift */; };
-		FB72501D27CAACC00037F1C9 /* BackupChapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB72501B27CAACC00037F1C9 /* BackupChapter.swift */; };
-		FB72501F27CAACC90037F1C9 /* BackupHistory.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB72501E27CAACC90037F1C9 /* BackupHistory.swift */; };
-		FB72502027CAACC90037F1C9 /* BackupHistory.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB72501E27CAACC90037F1C9 /* BackupHistory.swift */; };
 		FB72502227CBE9170037F1C9 /* SourceInfoHeaderView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB72502127CBE9170037F1C9 /* SourceInfoHeaderView.swift */; };
 		FB72502427CBF8C00037F1C9 /* SettingsTableViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB72502327CBF8C00037F1C9 /* SettingsTableViewController.swift */; };
 		FB72502827CC06AA0037F1C9 /* SegmentTableViewCell.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB72502727CC06AA0037F1C9 /* SegmentTableViewCell.swift */; };
@@ -598,8 +572,6 @@
 		FBCA1B252888A910007149C5 /* TrackObject.swift in Sources */ = {isa = PBXBuildFile; fileRef = FBCA1B232888A910007149C5 /* TrackObject.swift */; };
 		FBCA1B272888ACA4007149C5 /* HostingController.swift in Sources */ = {isa = PBXBuildFile; fileRef = FBCA1B262888ACA4007149C5 /* HostingController.swift */; };
 		FBCA1B2A2889864E007149C5 /* View.swift in Sources */ = {isa = PBXBuildFile; fileRef = FBCA1B292889864E007149C5 /* View.swift */; };
-		FBCA1B2D2889AEE0007149C5 /* BackupTrackItem.swift in Sources */ = {isa = PBXBuildFile; fileRef = FBCA1B2C2889AEE0007149C5 /* BackupTrackItem.swift */; };
-		FBCA1B2E2889AEE0007149C5 /* BackupTrackItem.swift in Sources */ = {isa = PBXBuildFile; fileRef = FBCA1B2C2889AEE0007149C5 /* BackupTrackItem.swift */; };
 		FBCA1B302889C63F007149C5 /* TrackerSearchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FBCA1B2F2889C63F007149C5 /* TrackerSearchView.swift */; };
 		FBD0F2EF2D923E14009CB0C4 /* UserAgentProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = FBD0F2EE2D923E11009CB0C4 /* UserAgentProvider.swift */; };
 		FBD0F2F02D923E14009CB0C4 /* UserAgentProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = FBD0F2EE2D923E11009CB0C4 /* UserAgentProvider.swift */; };
@@ -674,10 +646,6 @@
 		FBF059BD2EF7015500907B0E /* YearlyMonthData.swift in Sources */ = {isa = PBXBuildFile; fileRef = FBF059BB2EF7015100907B0E /* YearlyMonthData.swift */; };
 		FBF059BF2EF7015B00907B0E /* SmallStatsData.swift in Sources */ = {isa = PBXBuildFile; fileRef = FBF059BE2EF7015800907B0E /* SmallStatsData.swift */; };
 		FBF059C02EF7015B00907B0E /* SmallStatsData.swift in Sources */ = {isa = PBXBuildFile; fileRef = FBF059BE2EF7015800907B0E /* SmallStatsData.swift */; };
-		FBF059C82EF8330B00907B0E /* BackupUpdate.swift in Sources */ = {isa = PBXBuildFile; fileRef = FBF059C72EF8330700907B0E /* BackupUpdate.swift */; };
-		FBF059C92EF8330B00907B0E /* BackupUpdate.swift in Sources */ = {isa = PBXBuildFile; fileRef = FBF059C72EF8330700907B0E /* BackupUpdate.swift */; };
-		FBF059CB2EF8331200907B0E /* BackupReadingSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = FBF059CA2EF8330E00907B0E /* BackupReadingSession.swift */; };
-		FBF059CC2EF8331200907B0E /* BackupReadingSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = FBF059CA2EF8330E00907B0E /* BackupReadingSession.swift */; };
 		FBF3CFE9D0E2A599DFAF9752 /* TapGrid.swift in Sources */ = {isa = PBXBuildFile; fileRef = E86FCD4C820B864346BDB2A4 /* TapGrid.swift */; };
 		FBF8C5842DCD01E30066F53D /* BlockingTask.swift in Sources */ = {isa = PBXBuildFile; fileRef = FBF8C5832DCD01E10066F53D /* BlockingTask.swift */; };
 		FBF8C5862DCD02030066F53D /* PageInterceptorProcessor.swift in Sources */ = {isa = PBXBuildFile; fileRef = FBF8C5852DCD02020066F53D /* PageInterceptorProcessor.swift */; };
@@ -736,18 +704,6 @@
 		A60500000000000000000011 /* NyoraBackupPersistence.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NyoraBackupPersistence.swift; sourceTree = "<group>"; };
 		A60600000000000000000011 /* NyoraCoreDataMaterializer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NyoraCoreDataMaterializer.swift; sourceTree = "<group>"; };
 		A60700000000000000000011 /* NyoraCoreDataBackupRepository.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NyoraCoreDataBackupRepository.swift; sourceTree = "<group>"; };
-		AA998C77E6BC4B4EA72F9866 /* MihonExportSnapshot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MihonExportSnapshot.swift; sourceTree = "<group>"; };
-		D4D326D0A6D245EBA27A673F /* ActivityViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ActivityViewController.swift; sourceTree = "<group>"; };
-		1D4585FE057D46A982FB49D4 /* MihonBackupCodec.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MihonBackupCodec.swift; sourceTree = "<group>"; };
-		0E5B9061E84A4E88AE1F8750 /* MihonBackupImport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MihonBackupImport.swift; sourceTree = "<group>"; };
-		E10DCBB4556547F9864EF079 /* MihonBackupManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MihonBackupManager.swift; sourceTree = "<group>"; };
-		D017C3B6D9BE44888074038C /* MihonBackupModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MihonBackupModels.swift; sourceTree = "<group>"; };
-		780E5A6652CC4D9ABDE3B0CD /* MihonGzip.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MihonGzip.swift; sourceTree = "<group>"; };
-		58098C82EBD14C4F92D4725F /* MihonMemo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MihonMemo.swift; sourceTree = "<group>"; };
-		0E1A5B15CAB144A5B92A9A0E /* MihonProto.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MihonProto.swift; sourceTree = "<group>"; };
-		62F6054E4F8E4D3A8D1AAF49 /* MihonSourceBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MihonSourceBridge.swift; sourceTree = "<group>"; };
-		B2738AA5B62A4ED79705BAAA /* MihonSourceBridgeData.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MihonSourceBridgeData.swift; sourceTree = "<group>"; };
-		26B8DE95E6FC4412BA61598D /* MihonSourceIds.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MihonSourceIds.swift; sourceTree = "<group>"; };
 		002C0AC02EC0F44D0071CE82 /* LAPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LAPolicy.swift; sourceTree = "<group>"; };
 		04B48CF72CD6835D00F719D0 /* ShikimoriTracker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShikimoriTracker.swift; sourceTree = "<group>"; };
 		04B48CFA2CD6838600F719D0 /* ShikimoriApi.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShikimoriApi.swift; sourceTree = "<group>"; };
@@ -870,7 +826,6 @@
 		FB077DAD2E7DC85800C9C214 /* BackupsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackupsView.swift; sourceTree = "<group>"; };
 		FB077DAF2E7DCFF700C9C214 /* String+Highlight.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "String+Highlight.swift"; sourceTree = "<group>"; };
 		FB0AB8922F50B81800AF1451 /* 0.8.2.xcdatamodel */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcdatamodel; path = 0.8.2.xcdatamodel; sourceTree = "<group>"; };
-		FB0AB8932F50B98000AF1451 /* BackupCategory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackupCategory.swift; sourceTree = "<group>"; };
 		FB0AB8A22F51FD8D00AF1451 /* FilterGroupCreateView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FilterGroupCreateView.swift; sourceTree = "<group>"; };
 		FB0AB8A42F52046F00AF1451 /* FilterGroup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FilterGroup.swift; sourceTree = "<group>"; };
 		FB0AB8B42F55D00100AF1451 /* 0.8.3.xcdatamodel */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcdatamodel; path = 0.8.3.xcdatamodel; sourceTree = "<group>"; };
@@ -958,7 +913,6 @@
 		FB3796A22B1417BD005E6264 /* el */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = el; path = el.lproj/Localizable.strings; sourceTree = "<group>"; };
 		FB3796A32B14180F005E6264 /* pt */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = pt; path = pt.lproj/Localizable.strings; sourceTree = "<group>"; };
 		FB3796A42B14183C005E6264 /* sv */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = sv; path = sv.lproj/Localizable.strings; sourceTree = "<group>"; };
-		FB3D20772FA4A19E004DAC5E /* BackupSource.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackupSource.swift; sourceTree = "<group>"; };
 		FB3DDA072ECE37510081232F /* SourceSearchViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SourceSearchViewController.swift; sourceTree = "<group>"; };
 		FB3DDA092ECE4D360081232F /* SourceSearchViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SourceSearchViewModel.swift; sourceTree = "<group>"; };
 		FB3DDA0B2ECE60A20081232F /* SourceErrorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SourceErrorView.swift; sourceTree = "<group>"; };
@@ -1099,11 +1053,6 @@
 		FB716E08283F2E9D00F1BB5D /* CategorySelectViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CategorySelectViewController.swift; sourceTree = "<group>"; };
 		FB716E0A283FF85400F1BB5D /* UIView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UIView.swift; sourceTree = "<group>"; };
 		FB72500E27CAAC6F0037F1C9 /* BackupManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackupManager.swift; sourceTree = "<group>"; };
-		FB72501227CAAC9F0037F1C9 /* Backup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Backup.swift; sourceTree = "<group>"; };
-		FB72501527CAACAB0037F1C9 /* BackupManga.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackupManga.swift; sourceTree = "<group>"; };
-		FB72501827CAACB60037F1C9 /* BackupLibraryManga.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackupLibraryManga.swift; sourceTree = "<group>"; };
-		FB72501B27CAACC00037F1C9 /* BackupChapter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackupChapter.swift; sourceTree = "<group>"; };
-		FB72501E27CAACC90037F1C9 /* BackupHistory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackupHistory.swift; sourceTree = "<group>"; };
 		FB72502127CBE9170037F1C9 /* SourceInfoHeaderView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SourceInfoHeaderView.swift; sourceTree = "<group>"; };
 		FB72502327CBF8C00037F1C9 /* SettingsTableViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsTableViewController.swift; sourceTree = "<group>"; };
 		FB72502727CC06AA0037F1C9 /* SegmentTableViewCell.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SegmentTableViewCell.swift; sourceTree = "<group>"; };
@@ -1196,7 +1145,6 @@
 		FBCA1B232888A910007149C5 /* TrackObject.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrackObject.swift; sourceTree = "<group>"; };
 		FBCA1B262888ACA4007149C5 /* HostingController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostingController.swift; sourceTree = "<group>"; };
 		FBCA1B292889864E007149C5 /* View.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = View.swift; sourceTree = "<group>"; };
-		FBCA1B2C2889AEE0007149C5 /* BackupTrackItem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackupTrackItem.swift; sourceTree = "<group>"; };
 		FBCA1B2F2889C63F007149C5 /* TrackerSearchView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrackerSearchView.swift; sourceTree = "<group>"; };
 		FBD0F2EE2D923E11009CB0C4 /* UserAgentProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UserAgentProvider.swift; sourceTree = "<group>"; };
 		FBD245A82DF3826900F591E4 /* LocalFileImportView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalFileImportView.swift; sourceTree = "<group>"; };
@@ -1266,8 +1214,6 @@
 		FBF059B82EF7014B00907B0E /* HeatmapData.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HeatmapData.swift; sourceTree = "<group>"; };
 		FBF059BB2EF7015100907B0E /* YearlyMonthData.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = YearlyMonthData.swift; sourceTree = "<group>"; };
 		FBF059BE2EF7015800907B0E /* SmallStatsData.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SmallStatsData.swift; sourceTree = "<group>"; };
-		FBF059C72EF8330700907B0E /* BackupUpdate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackupUpdate.swift; sourceTree = "<group>"; };
-		FBF059CA2EF8330E00907B0E /* BackupReadingSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackupReadingSession.swift; sourceTree = "<group>"; };
 		FBF8C5832DCD01E10066F53D /* BlockingTask.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BlockingTask.swift; sourceTree = "<group>"; };
 		FBF8C5852DCD02020066F53D /* PageInterceptorProcessor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PageInterceptorProcessor.swift; sourceTree = "<group>"; };
 		FBF925952F4DFB6B0049CB43 /* MangaBakaTracker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MangaBakaTracker.swift; sourceTree = "<group>"; };
@@ -1349,39 +1295,6 @@
 				A60700000000000000000011 /* NyoraCoreDataBackupRepository.swift */,
 			);
 			path = Nyora;
-			sourceTree = "<group>";
-		};
-		80103F175EF842DBB5915AB7 /* Mihon */ = {
-			isa = PBXGroup;
-			children = (
-				AA998C77E6BC4B4EA72F9866 /* MihonExportSnapshot.swift */,
-			);
-			path = Mihon;
-			sourceTree = "<group>";
-		};
-		4D38F7D84E9249C596CD9AEA /* Mihon */ = {
-			isa = PBXGroup;
-			children = (
-				D4D326D0A6D245EBA27A673F /* ActivityViewController.swift */,
-			);
-			path = Mihon;
-			sourceTree = "<group>";
-		};
-		C8ECD8F51A4842648F3836E4 /* Mihon */ = {
-			isa = PBXGroup;
-			children = (
-				1D4585FE057D46A982FB49D4 /* MihonBackupCodec.swift */,
-				0E5B9061E84A4E88AE1F8750 /* MihonBackupImport.swift */,
-				E10DCBB4556547F9864EF079 /* MihonBackupManager.swift */,
-				D017C3B6D9BE44888074038C /* MihonBackupModels.swift */,
-				780E5A6652CC4D9ABDE3B0CD /* MihonGzip.swift */,
-				58098C82EBD14C4F92D4725F /* MihonMemo.swift */,
-				0E1A5B15CAB144A5B92A9A0E /* MihonProto.swift */,
-				62F6054E4F8E4D3A8D1AAF49 /* MihonSourceBridge.swift */,
-				B2738AA5B62A4ED79705BAAA /* MihonSourceBridgeData.swift */,
-				26B8DE95E6FC4412BA61598D /* MihonSourceIds.swift */,
-			);
-			path = Mihon;
 			sourceTree = "<group>";
 		};
 		04B48CF62CD6835700F719D0 /* shikimori */ = {
@@ -2281,30 +2194,9 @@
 			isa = PBXGroup;
 			children = (
 				A60100000000000000000021 /* Nyora */,
-				FB72501127CAAC860037F1C9 /* Models */,
 				FB72500E27CAAC6F0037F1C9 /* BackupManager.swift */,
-				C8ECD8F51A4842648F3836E4 /* Mihon */,
-				4D38F7D84E9249C596CD9AEA /* Mihon */,
-				80103F175EF842DBB5915AB7 /* Mihon */,
 			);
 			path = Backup;
-			sourceTree = "<group>";
-		};
-		FB72501127CAAC860037F1C9 /* Models */ = {
-			isa = PBXGroup;
-			children = (
-				FB72501227CAAC9F0037F1C9 /* Backup.swift */,
-				FB72501527CAACAB0037F1C9 /* BackupManga.swift */,
-				FB72501827CAACB60037F1C9 /* BackupLibraryManga.swift */,
-				FB0AB8932F50B98000AF1451 /* BackupCategory.swift */,
-				FB72501B27CAACC00037F1C9 /* BackupChapter.swift */,
-				FB72501E27CAACC90037F1C9 /* BackupHistory.swift */,
-				FBCA1B2C2889AEE0007149C5 /* BackupTrackItem.swift */,
-				FBF059C72EF8330700907B0E /* BackupUpdate.swift */,
-				FBF059CA2EF8330E00907B0E /* BackupReadingSession.swift */,
-				FB3D20772FA4A19E004DAC5E /* BackupSource.swift */,
-			);
-			path = Models;
 			sourceTree = "<group>";
 		};
 		FB72502527CC06610037F1C9 /* Settings */ = {
@@ -2930,7 +2822,6 @@
 				FB4EBFC22E450FCB00D83F9A /* ClearFieldButton.swift in Sources */,
 				FB4EEBCA27A35171005081A3 /* HistoryObject.swift in Sources */,
 				FB7F05FA2DDE76450036B116 /* WKWebView.swift in Sources */,
-				FB72501C27CAACC00037F1C9 /* BackupChapter.swift in Sources */,
 				FB90E8B42EAD176100A8ACF3 /* DownloadQueueView.swift in Sources */,
 				FB716E02283DD6BE00F1BB5D /* LogViewController.swift in Sources */,
 				FB4EEBC427A34ED4005081A3 /* ChapterObject.swift in Sources */,
@@ -2963,12 +2854,9 @@
 				FB1A4E612E78A829006F4BA8 /* KomgaTracker.swift in Sources */,
 				FBD7966C2ED35BFB00BD05F4 /* TrackerInfo.swift in Sources */,
 				FBE3E4992DD4047100EF8145 /* ReaderTextViewModel.swift in Sources */,
-				FB0AB8942F50B98300AF1451 /* BackupCategory.swift in Sources */,
 				FBED232927BDF4C90095D0C0 /* TextInputTableViewCell.swift in Sources */,
-				FB3D20792FA4A1A1004DAC5E /* BackupSource.swift in Sources */,
 				FB2E024D286606FC00786F21 /* JsonAnyValue.swift in Sources */,
 				FBF925B62F4F6FF20049CB43 /* FilterGroupsView.swift in Sources */,
-				FBF059C82EF8330B00907B0E /* BackupUpdate.swift in Sources */,
 				FB90F6CE28A032FC000C37E6 /* MangaInfo.swift in Sources */,
 				FB9B9EB027F6559D009ED073 /* WasmStd.swift in Sources */,
 				FB3DDF7A2E1317AB00A64897 /* ImageModel.swift in Sources */,
@@ -2977,7 +2865,6 @@
 				FB4B0AE3285CCC8E0066A13B /* URL.swift in Sources */,
 				FBE7812F28308DC60038C0E3 /* Download.swift in Sources */,
 				FB0CAA4E28A2B9F40024561A /* CoreDataManager+LibraryManga.swift in Sources */,
-				FB72501927CAACB70037F1C9 /* BackupLibraryManga.swift in Sources */,
 				FB3DDA0F2ECEAAD10081232F /* MangaCollectionViewController.swift in Sources */,
 				FB0E1CDB288AEB0400B67BA9 /* OAuthResponse.swift in Sources */,
 				FB57A6042E7F021600C9FD40 /* LoginShimViewController.swift in Sources */,
@@ -3010,7 +2897,6 @@
 				FB077DAA2E7DC77300C9C214 /* SettingsAboutView.swift in Sources */,
 				FB1B51B528E35BEA00D3CE0E /* BaseCollectionViewController.swift in Sources */,
 				FB7C28932E898DD9009FF6AF /* BackupCreateView.swift in Sources */,
-				FBCA1B2D2889AEE0007149C5 /* BackupTrackItem.swift in Sources */,
 				FB7F06002DDF79420036B116 /* KomgaSource.swift in Sources */,
 				FB4ADC75281206AD00F6D7FB /* UIStepper.swift in Sources */,
 				FBED231F27BB10950095D0C0 /* FilterStackView.swift in Sources */,
@@ -3051,12 +2937,10 @@
 				FB1B483E277CE1920056D02C /* Aidoku.xcdatamodeld in Sources */,
 				FB7C288A2E8310AD009FF6AF /* MoreIcon.swift in Sources */,
 				FB90F6CC2899867D000C37E6 /* CoreDataManager.swift in Sources */,
-				FB72501327CAAC9F0037F1C9 /* Backup.swift in Sources */,
 				FBE40E2F288EDDB700CCA4DC /* LibraryViewModel.swift in Sources */,
 				FB9A483E2967E48300FFC414 /* MigrationStrategy.swift in Sources */,
 				FB077DAE2E7DC85A00C9C214 /* BackupsView.swift in Sources */,
 				FB7864862848215500125DC0 /* Reachability.swift in Sources */,
-				FBF059CC2EF8331200907B0E /* BackupReadingSession.swift in Sources */,
 				FB662EEA2DA81A5C00007514 /* MangaView.swift in Sources */,
 				FB662EEB2DA81A5C00007514 /* CollectionView.swift in Sources */,
 				FB662EEC2DA81A5C00007514 /* Carousel.swift in Sources */,
@@ -3175,7 +3059,6 @@
 				FBD6A416285B7CC3007116C9 /* MyAnimeListTracker.swift in Sources */,
 				FB7F05F82DDD6CA60036B116 /* MarkdownView.swift in Sources */,
 				FB3DDA112ECEACE20081232F /* MangaListViewController.swift in Sources */,
-				FB72501627CAACAB0037F1C9 /* BackupManga.swift in Sources */,
 				FB8E48E12DC15DCF002A3621 /* NotificationName.swift in Sources */,
 				FB0AB8A32F51FD8D00AF1451 /* FilterGroupCreateView.swift in Sources */,
 				FB7B7E952787740A001E6EAF /* WasmJson.swift in Sources */,
@@ -3184,7 +3067,6 @@
 				FB034EA42EAC27600072EEEB /* MangaIdentifier.swift in Sources */,
 				FB7F05F62DDCDC910036B116 /* HostingNode.swift in Sources */,
 				FB3DDA0A2ECE4D3A0081232F /* SourceSearchViewModel.swift in Sources */,
-				FB72501F27CAACC90037F1C9 /* BackupHistory.swift in Sources */,
 				FB4B0ADD285C2C570066A13B /* TrackSearchItem.swift in Sources */,
 				FBED232327BB461D0095D0C0 /* SourceObject.swift in Sources */,
 				FB619E512E9E90F000E3B565 /* SettingHeaderView.swift in Sources */,
@@ -3388,18 +3270,6 @@
 				1739A2D00C7342B9BC596201 /* NyoraBookmarkStore.swift in Sources */,
 				194E29191BC05AC930C24914 /* AllBookmarksView.swift in Sources */,
 				E14DCA71EAC33C4F2F356C44 /* LocalLibraryView.swift in Sources */,
-				93EBC7697D85404DA1350010 /* MihonBackupCodec.swift in Sources */,
-				C82CEDE0C47A4D69B61BD49A /* MihonBackupImport.swift in Sources */,
-				99D47530D66340538419A5E9 /* MihonBackupManager.swift in Sources */,
-				378963FC95EA43F390EA0465 /* MihonBackupModels.swift in Sources */,
-				2A1E490B15EF461BA169D08B /* MihonGzip.swift in Sources */,
-				065BF79AB4924841B41FE8D4 /* MihonMemo.swift in Sources */,
-				9707797569C9434DA4073A29 /* MihonProto.swift in Sources */,
-				341CB121F7A74692B64A49A9 /* MihonSourceBridge.swift in Sources */,
-				66D0BA2B083248728DF10A56 /* MihonSourceBridgeData.swift in Sources */,
-				FBC7058D03214F7884C122FC /* MihonSourceIds.swift in Sources */,
-				463FCEBD9D4F477085F611C5 /* ActivityViewController.swift in Sources */,
-				1C87E4E79A5247B3A46BE9C8 /* MihonExportSnapshot.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

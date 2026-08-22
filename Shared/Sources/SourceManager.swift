@@ -6,6 +6,7 @@
 //
 
 import AidokuRunner
+import CoreData
 import Foundation
 import ZIPFoundation
 
@@ -18,6 +19,11 @@ class SourceManager {
 
     static let directory = FileManager.default.applicationSupportDirectory.appendingPathComponent("Sources", isDirectory: true)
     static let oldDirectory = FileManager.default.documentDirectory.appendingPathComponent("Sources", isDirectory: true) // used for migration
+
+    private func isNyoraSource(_ source: AidokuRunner.Source) -> Bool {
+        source.key.hasPrefix("data:") ||
+            UserDefaults.standard.string(forKey: "\(source.key).parserSource")?.hasPrefix("data:") == true
+    }
 
     var sources: [AidokuRunner.Source] = []
     var sourceLists: [SourceList] = []
@@ -123,7 +129,7 @@ class SourceManager {
     /// catalog can't be reached on first launch.
     private func ensureDefaultNyoraSource() async {
         guard !UserDefaults.standard.bool(forKey: "Nyora.defaultsInstalled") else { return }
-        guard !sources.contains(where: { $0.key.hasPrefix("\(NyoraSourceRunner.sourceKeyPrefix).") }) else {
+        guard !sources.contains(where: isNyoraSource) else {
             UserDefaults.standard.set(true, forKey: "Nyora.defaultsInstalled")
             return
         }
@@ -164,15 +170,9 @@ class SourceManager {
             return existing.key
         }
 
-        let slug = parserSource
-            .replacingOccurrences(of: "data:", with: "")
-            .lowercased()
-        var key = "\(NyoraSourceRunner.sourceKeyPrefix).\(slug)"
-        var counter = 1
-        while hasSourceInstalled(id: key) {
-            key = "\(NyoraSourceRunner.sourceKeyPrefix).\(slug)-\(counter)"
-            counter += 1
-        }
+        // `data:<catalogue-id>` is the only identity written by new installs.
+        // Legacy `nyora.<slug>` keys are rewritten by the migration below.
+        let key = parserSource
 
         // The source's site domain (from the engine) is stored so its favicon can be shown.
         let domain = await NyoraHelper().domain(for: parserSource)
@@ -206,6 +206,7 @@ class SourceManager {
     private func migrateNyoraSourcesToDataIds() async {
         let catalogue = await NyoraCatalog.fetchAll()
         guard !catalogue.isEmpty else { return }
+        var migrated = false
         for source in sources where source.key.hasPrefix("\(NyoraSourceRunner.sourceKeyPrefix).") {
             guard let stored = UserDefaults.standard.string(forKey: "\(source.key).parserSource"),
                   !stored.hasPrefix("data:"),
@@ -213,20 +214,41 @@ class SourceManager {
                   let entry = catalogue.first(where: { $0.id == dataId })
             else { continue }
             let config = CustomSourceConfig.nyora(
-                key: source.key,
+                key: dataId,
                 name: entry.name,
                 server: entry.domain ?? "",
                 parserSource: dataId,
                 lang: entry.lang
             )
-            guard await updateCustomSourceAndWait(key: source.key, config: config, updateSourceList: true) else {
-                continue
-            }
             UserDefaults.standard.set(
                 NyoraSourceIdentity.historicalSyncName(for: stored),
-                forKey: NyoraSourceIdentity.stableLegacyNameKey(for: source.key)
+                forKey: NyoraSourceIdentity.stableLegacyNameKey(for: dataId)
             )
-            UserDefaults.standard.set(dataId, forKey: "\(source.key).parserSource")
+            await CoreDataManager.shared.container.performBackgroundTask { context in
+                let oldKey = source.key
+                for entity in ["Manga", "Chapter", "History", "Track", "MangaUpdate"] {
+                    let request = NSFetchRequest<NSManagedObject>(entityName: entity)
+                    request.predicate = NSPredicate(format: "sourceId == %@", oldKey)
+                    for object in (try? context.fetch(request)) ?? [] {
+                        object.setValue(dataId, forKey: "sourceId")
+                    }
+                }
+                if let old = CoreDataManager.shared.getSource(id: oldKey, context: context) {
+                    if let existing = CoreDataManager.shared.getSource(id: dataId, context: context), existing != old {
+                        context.delete(old)
+                    } else {
+                        old.id = dataId
+                        old.customSource = config.encode() as NSObject
+                    }
+                }
+                try? context.save()
+            }
+            UserDefaults.standard.set(dataId, forKey: "\(dataId).parserSource")
+            UserDefaults.standard.removeObject(forKey: "\(source.key).parserSource")
+            migrated = true
+        }
+        if migrated {
+            await reloadSources()
         }
     }
 
@@ -234,7 +256,7 @@ class SourceManager {
     func installedNyoraParserSources() -> Set<String> {
         Set(
             sources
-                .filter { $0.key.hasPrefix("\(NyoraSourceRunner.sourceKeyPrefix).") }
+                .filter(isNyoraSource)
                 .compactMap { UserDefaults.standard.string(forKey: "\($0.key).parserSource") }
         )
     }
@@ -248,7 +270,7 @@ class SourceManager {
         let desired = Set(entries.map { $0.id })
 
         // Remove installed Nyora sources that aren't in the desired set.
-        let installedNyora = sources.filter { $0.key.hasPrefix("\(NyoraSourceRunner.sourceKeyPrefix).") }
+        let installedNyora = sources.filter(isNyoraSource)
         for source in installedNyora {
             let parser = UserDefaults.standard.string(forKey: "\(source.key).parserSource")
             if let parser, !desired.contains(parser) {
@@ -277,7 +299,7 @@ class SourceManager {
     /// config so its icon becomes the source's favicon. Retries next launch if some fail.
     func migrateNyoraFavicons() async {
         guard !UserDefaults.standard.bool(forKey: "Nyora.faviconDomains.v1") else { return }
-        let nyoraSources = sources.filter { $0.key.hasPrefix("\(NyoraSourceRunner.sourceKeyPrefix).") }
+        let nyoraSources = sources.filter(isNyoraSource)
         var allResolved = true
         for source in nyoraSources {
             guard let parserSource = UserDefaults.standard.string(forKey: "\(source.key).parserSource") else { continue }

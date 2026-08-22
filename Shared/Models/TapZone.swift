@@ -21,7 +21,6 @@ struct TapZone {
 
     let regions: [Region]
 
-    // reference: https://github.com/mihonapp/mihon/tree/main/app/src/main/java/eu/kanade/tachiyomi/ui/reader/viewer/navigation
     static let leftRight = TapZone(
         regions: [
             Region(bounds: CGRect(x: CGFloat(0), y: 0, width: 1/3, height: 1), type: .left),
