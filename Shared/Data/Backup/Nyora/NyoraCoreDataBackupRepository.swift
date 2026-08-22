@@ -46,6 +46,42 @@ struct NyoraCoreDataBackupRepository {
         )
     }
 
+    /// Produces a write-free preview from the exact archive bytes and a fresh
+    /// observation of Core Data. This deliberately reconciles the durable ledger
+    /// and materialization baseline before LWW planning, so edits made since the
+    /// last export cannot be overwritten by a stale incoming archive.
+    func plan(
+        bytes: Data,
+        mode: NyoraRestoreMode = .merge,
+        observedAt: String
+    ) async throws -> NyoraRestorePlan {
+        let incoming = try NyoraBackupCodec.decode(bytes)
+        return try await container.performBackgroundTask { context in
+            let live = try NyoraCoreDataProjector(bookmarkSink: bookmarkSink).project(
+                context: context,
+                archiveID: incoming.archiveID,
+                createdAt: observedAt
+            )
+            let current: NyoraBackupSnapshot
+            if let stored = try loadDurableStateIfPresent(in: context) {
+                current = try NyoraBackupReconciler.reconcile(
+                    durable: NyoraBackupCodec.decode(stored.archiveBytes),
+                    live: live,
+                    baseline: stored.baseline,
+                    observedAt: observedAt
+                )
+            } else {
+                current = live
+            }
+            return try NyoraBackupPlanner.plan(
+                current: current,
+                incoming: incoming,
+                mode: mode,
+                availableSourceIDs: Set(live.sources.filter { $0.deletedAt == nil }.map(\.id))
+            )
+        }
+    }
+
     func apply(
         bytes: Data,
         mode: NyoraRestoreMode,

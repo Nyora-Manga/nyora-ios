@@ -120,6 +120,33 @@ struct NyoraBackupCoreDataTests {
         #expect(unchanged.bytes == deleted.bytes)
     }
 
+    @Test("Restore planning observes current live edits without mutating durable state")
+    func planningUsesCurrentLiveStateAndIsPure() async throws {
+        let harness = try await Harness()
+        let original = try snapshot()
+        _ = try await harness.repository.apply(
+            bytes: NyoraBackupCodec.encode(original),
+            mode: .merge,
+            observedAt: timestamp
+        )
+        try await harness.renamePortableManga("Edited locally")
+        let before = try await harness.repository.durableState()
+
+        let plan = try await harness.repository.plan(
+            bytes: NyoraBackupCodec.encode(original),
+            mode: .merge,
+            observedAt: newerTimestamp
+        )
+        let after = try await harness.repository.durableState()
+
+        #expect(plan.preview.manga.single?.title == "Edited locally")
+        #expect(plan.preview.manga.single?.updatedAt == newerTimestamp)
+        #expect(after.archiveBytes == before.archiveBytes)
+        #expect(after.baseline == before.baseline)
+        #expect(after.categoryMap == before.categoryMap)
+        #expect(after.bookmarkMap == before.bookmarkMap)
+    }
+
     @Test("Uncategorized membership stays empty and does not create an internal category")
     func uncategorizedMembership() async throws {
         let harness = try await Harness()
