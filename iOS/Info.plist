@@ -22,12 +22,12 @@
 		</dict>
 		<dict>
 			<key>CFBundleTypeName</key>
-			<string>Aidoku Backup</string>
+				<string>Nyora Backup</string>
 			<key>LSHandlerRank</key>
 			<string>Owner</string>
 			<key>LSItemContentTypes</key>
 			<array>
-				<string>app.aidoku.Aidoku.aib</string>
+					<string>app.nyora.backup</string>
 			</array>
 		</dict>
 		<dict>
@@ -48,16 +48,6 @@
 			<key>LSItemContentTypes</key>
 			<array>
 				<string>vnd.comicbook-rar</string>
-			</array>
-		</dict>
-		<dict>
-			<key>CFBundleTypeName</key>
-			<string>Mihon Backup</string>
-			<key>LSHandlerRank</key>
-			<string>Alternate</string>
-			<key>LSItemContentTypes</key>
-			<array>
-				<string>app.mihon.tachibk</string>
 			</array>
 		</dict>
 	</array>
@@ -137,20 +127,24 @@
 		<dict>
 			<key>UTTypeConformsTo</key>
 			<array>
-				<string>com.apple.property-list</string>
+					<string>public.zip-archive</string>
 			</array>
 			<key>UTTypeDescription</key>
-			<string>Aidoku Backup</string>
+				<string>Nyora Portable Data Backup</string>
 			<key>UTTypeIconFiles</key>
 			<array/>
 			<key>UTTypeIdentifier</key>
-			<string>app.aidoku.Aidoku.aib</string>
+				<string>app.nyora.backup</string>
 			<key>UTTypeTagSpecification</key>
 			<dict>
 				<key>public.filename-extension</key>
 				<array>
-					<string>aib</string>
-				</array>
+						<string>nyorabk</string>
+					</array>
+					<key>public.mime-type</key>
+					<array>
+						<string>application/vnd.nyora.backup</string>
+					</array>
 			</dict>
 		</dict>
 		<dict>
@@ -205,28 +199,6 @@
 			<string>public.url</string>
 			<key>UTTypeTagSpecification</key>
 			<dict/>
-		</dict>
-		<dict>
-			<key>UTTypeConformsTo</key>
-			<array>
-				<string>public.data</string>
-				<string>public.archive</string>
-			</array>
-			<key>UTTypeDescription</key>
-			<string>Mihon Backup</string>
-			<key>UTTypeIdentifier</key>
-			<string>app.mihon.tachibk</string>
-			<key>UTTypeTagSpecification</key>
-			<dict>
-				<key>public.filename-extension</key>
-				<array>
-					<string>tachibk</string>
-				</array>
-				<key>public.mime-type</key>
-				<array>
-					<string>application/gzip</string>
-				</array>
-			</dict>
 		</dict>
 	</array>
 </dict>

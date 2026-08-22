@@ -9,11 +9,75 @@
 //
 
 import AidokuRunner
+import CoreData
 import Foundation
 
 #if canImport(UIKit)
 import UIKit
 #endif
+
+/// Fair process-wide read/write gate shared by cloud sync and backup restore.
+/// Sync cycles are readers; a restore is the single writer. A waiting restore
+/// prevents new sync readers from starving it.
+final class NyoraIOSSyncBarrier: NyoraBackupSyncBarrier, @unchecked Sendable {
+    static let shared = NyoraIOSSyncBarrier {
+        Task { @MainActor in _ = try? await NyoraSyncClient.shared.syncNow() }
+    }
+
+    private let condition = NSCondition()
+    private let schedule: () -> Void
+    private var readers = 0
+    private var waitingWriters = 0
+    private var writerActive = false
+    private var committedRestoreAwaitingReconcile = false
+
+    init(schedule: @escaping () -> Void) {
+        self.schedule = schedule
+    }
+
+    func beginSync() {
+        condition.lock()
+        while writerActive || waitingWriters > 0 { condition.wait() }
+        readers += 1
+        condition.unlock()
+    }
+
+    func endSync() {
+        condition.lock()
+        readers -= 1
+        condition.broadcast()
+        condition.unlock()
+    }
+
+    func enter() {
+        condition.lock()
+        waitingWriters += 1
+        while writerActive || readers > 0 { condition.wait() }
+        waitingWriters -= 1
+        writerActive = true
+        condition.unlock()
+    }
+
+    func observeMutation(in context: NSManagedObjectContext) {
+        context.processPendingChanges()
+    }
+
+    func exit(committed: Bool) {
+        condition.lock()
+        writerActive = false
+        committedRestoreAwaitingReconcile = committed
+        condition.broadcast()
+        condition.unlock()
+    }
+
+    func scheduleReconciliation() {
+        condition.lock()
+        let shouldSchedule = committedRestoreAwaitingReconcile
+        committedRestoreAwaitingReconcile = false
+        condition.unlock()
+        if shouldSchedule { schedule() }
+    }
+}
 
 @MainActor
 final class NyoraSyncClient: ObservableObject {
@@ -948,6 +1012,8 @@ final class NyoraSyncClient: ObservableObject {
     }
 
     private func performSync() async throws -> (pushed: Int, pulled: Int) {
+        NyoraIOSSyncBarrier.shared.beginSync()
+        defer { NyoraIOSSyncBarrier.shared.endSync() }
         // Pull first (LWW: remote → local), then push local state back.
         var pulled = 0
         var pushed = 0
