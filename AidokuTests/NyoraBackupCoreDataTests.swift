@@ -328,6 +328,108 @@ struct NyoraBackupCoreDataTests {
         #expect(defaults.object(forKey: "data:mangadex.credentials") == nil)
     }
 
+    @Test("A live backup waits for authoritative portable preference readiness")
+    func liveBackupWaitsForPortablePreferenceReadiness() async throws {
+        let suite = "NyoraBackupCoreDataTests.\(#function).\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(["theme": "sepia"], forKey: "data:mangadex.readerAppearance")
+        let registryStore = NyoraPortableSourcePreferenceRegistryStore()
+        let sink = NyoraApplicationPortableStateSink(
+            defaults: defaults,
+            preferenceRegistryStore: registryStore
+        )
+        let catalogue = DelayedCatalogueResolution()
+        let readiness = NyoraPortablePreferenceRegistryReadiness(
+            registryStore: registryStore,
+            resolveCatalogue: { await catalogue.resolve() }
+        )
+        let invocation = AsyncInvocationRecorder()
+        let operations = NyoraBackupOperations(
+            preparing: { await readiness.waitUntilReady() },
+            export: { archiveID, observedAt in
+                await invocation.record()
+                let state = sink.snapshot(observedAt: observedAt)
+                let projected = try snapshot(sources: state.sources)
+                return .init(bytes: try NyoraBackupCodec.encode(projected), snapshot: projected)
+            },
+            plan: { _, _, _ in throw TestFailure.save },
+            apply: { _, _, _ in throw TestFailure.save }
+        )
+
+        let export = Task { try await operations.export(archiveID, timestamp) }
+        await catalogue.waitUntilRequested()
+        #expect(await invocation.count == 0)
+        await catalogue.complete(with: .authoritative([
+            .init(
+                id: sourceID,
+                name: "MangaDex",
+                lang: "en",
+                portablePreferenceKeys: ["readerAppearance"]
+            ),
+        ]))
+
+        let result = try await export.value
+        #expect(await invocation.count == 1)
+        let expectedPreferences: [String: NyoraJSONValue] = [
+            "readerAppearance": .object(["theme": .string("sepia")]),
+        ]
+        #expect(result.snapshot.sources.single?.preferences == expectedPreferences)
+    }
+
+    @Test("Unavailable catalogue completes readiness once with standard preferences only")
+    func unavailableCatalogueReadinessIsFailClosed() async throws {
+        let suite = "NyoraBackupCoreDataTests.\(#function).\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("ja", forKey: "data:mangadex.language")
+        defaults.set(["theme": "sepia"], forKey: "data:mangadex.readerAppearance")
+        let registryStore = NyoraPortableSourcePreferenceRegistryStore(
+            registry: .standard.registering(["readerAppearance"], for: sourceID)
+        )
+        let sink = NyoraApplicationPortableStateSink(
+            defaults: defaults,
+            preferenceRegistryStore: registryStore
+        )
+        let catalogue = ImmediateCatalogueResolution(.unavailable)
+        let readiness = NyoraPortablePreferenceRegistryReadiness(
+            registryStore: registryStore,
+            resolveCatalogue: { await catalogue.resolve() }
+        )
+        let operations = NyoraBackupOperations(
+            preparing: { await readiness.waitUntilReady() },
+            export: { _, observedAt in
+                let state = sink.snapshot(observedAt: observedAt)
+                let projected = try snapshot(sources: state.sources)
+                return .init(bytes: try NyoraBackupCodec.encode(projected), snapshot: projected)
+            },
+            plan: { _, mode, _ in
+                try NyoraBackupPlanner.plan(
+                    current: snapshot(),
+                    incoming: snapshot(),
+                    mode: mode,
+                    availableSourceIDs: [sourceID]
+                )
+            },
+            apply: { _, mode, _ in
+                try NyoraBackupPlanner.plan(
+                    current: snapshot(),
+                    incoming: snapshot(),
+                    mode: mode,
+                    availableSourceIDs: [sourceID]
+                )
+            }
+        )
+
+        let first = try await operations.export(archiveID, timestamp)
+        _ = try await operations.plan(first.bytes, .merge, timestamp)
+        _ = try await operations.apply(first.bytes, .merge, timestamp)
+
+        #expect(await catalogue.resolveCount == 1)
+        let expectedPreferences: [String: NyoraJSONValue] = ["language": .string("ja")]
+        #expect(first.snapshot.sources.single?.preferences == expectedPreferences)
+    }
+
     @Test("Unknown archive source preferences remain durable without becoming device defaults")
     func unknownArchivePreferenceRemainsDurable() async throws {
         let harness = try await Harness()
@@ -714,6 +816,54 @@ private enum TestFailure: Error { case save }
 
 private final class CompletionRecorder: @unchecked Sendable {
     var completed = false
+}
+
+private actor AsyncInvocationRecorder {
+    private(set) var count = 0
+
+    func record() { count += 1 }
+}
+
+private actor DelayedCatalogueResolution {
+    private var requested = false
+    private var requestWaiters: [CheckedContinuation<Void, Never>] = []
+    private var resolutionContinuation: CheckedContinuation<NyoraCatalog.Resolution, Never>?
+
+    func resolve() async -> NyoraCatalog.Resolution {
+        requested = true
+        let waiters = requestWaiters
+        requestWaiters.removeAll()
+        waiters.forEach { $0.resume() }
+        return await withCheckedContinuation { continuation in
+            resolutionContinuation = continuation
+        }
+    }
+
+    func waitUntilRequested() async {
+        if requested { return }
+        await withCheckedContinuation { continuation in
+            requestWaiters.append(continuation)
+        }
+    }
+
+    func complete(with resolution: NyoraCatalog.Resolution) {
+        resolutionContinuation?.resume(returning: resolution)
+        resolutionContinuation = nil
+    }
+}
+
+private actor ImmediateCatalogueResolution {
+    private let resolution: NyoraCatalog.Resolution
+    private(set) var resolveCount = 0
+
+    init(_ resolution: NyoraCatalog.Resolution) {
+        self.resolution = resolution
+    }
+
+    func resolve() -> NyoraCatalog.Resolution {
+        resolveCount += 1
+        return resolution
+    }
 }
 
 private final class RecordingBookmarks: NyoraBackupBookmarkSink, @unchecked Sendable {

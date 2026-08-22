@@ -12,6 +12,26 @@ struct NyoraBackupOperations: Sendable {
     let plan: @Sendable (_ bytes: Data, _ mode: NyoraRestoreMode, _ observedAt: String) async throws -> NyoraRestorePlan
     let apply: @Sendable (_ bytes: Data, _ mode: NyoraRestoreMode, _ observedAt: String) async throws -> NyoraRestorePlan
 
+    init(
+        preparing: @escaping @Sendable () async -> Void = {},
+        export: @escaping @Sendable (_ archiveID: String, _ observedAt: String) async throws -> NyoraBackupExportResult,
+        plan: @escaping @Sendable (_ bytes: Data, _ mode: NyoraRestoreMode, _ observedAt: String) async throws -> NyoraRestorePlan,
+        apply: @escaping @Sendable (_ bytes: Data, _ mode: NyoraRestoreMode, _ observedAt: String) async throws -> NyoraRestorePlan
+    ) {
+        self.export = { archiveID, observedAt in
+            await preparing()
+            return try await export(archiveID, observedAt)
+        }
+        self.plan = { bytes, mode, observedAt in
+            await preparing()
+            return try await plan(bytes, mode, observedAt)
+        }
+        self.apply = { bytes, mode, observedAt in
+            await preparing()
+            return try await apply(bytes, mode, observedAt)
+        }
+    }
+
     static let live: NyoraBackupOperations = {
         let repository = NyoraCoreDataBackupRepository(
             container: CoreDataManager.shared.container,
@@ -19,19 +39,24 @@ struct NyoraBackupOperations: Sendable {
             portableStateSink: NyoraApplicationPortableStateSink.shared,
             syncBarrier: NyoraIOSSyncBarrier.shared
         )
-        let recovery = Task { try? await repository.recoverExternalState() }
+        let readiness = NyoraPortablePreferenceRegistryReadiness.live
+        let recovery = Task {
+            await readiness.waitUntilReady()
+            try? await repository.recoverExternalState()
+        }
         return NyoraBackupOperations(
-            export: { archiveID, observedAt in
+            preparing: {
+                await readiness.waitUntilReady()
                 _ = await recovery.result
+            },
+            export: { archiveID, observedAt in
                 let result = try await repository.export(archiveID: archiveID, observedAt: observedAt)
                 return .init(bytes: result.bytes, snapshot: result.snapshot)
             },
             plan: { bytes, mode, observedAt in
-                _ = await recovery.result
                 return try await repository.plan(bytes: bytes, mode: mode, observedAt: observedAt)
             },
             apply: { bytes, mode, observedAt in
-                _ = await recovery.result
                 return try await repository.apply(bytes: bytes, mode: mode, observedAt: observedAt)
             }
         )
@@ -169,6 +194,8 @@ actor NyoraBackupRestoreSession {
 }
 
 struct NyoraPortableSourcePreferenceRegistry: Sendable {
+    // Current data-driven source manifests expose only these standard keys. A catalogue entry's
+    // optional portablePreferenceKeys is the explicit, fail-closed extension point.
     static let standard = Self(globalKeys: ["language", "languages", "quality"])
 
     private static let sensitiveFragments = [
@@ -239,6 +266,7 @@ final class NyoraPortableSourcePreferenceRegistryStore: @unchecked Sendable {
 
     private let lock = NSLock()
     private var registry: NyoraPortableSourcePreferenceRegistry
+    private var catalogueResolutionCompleted = false
 
     init(registry: NyoraPortableSourcePreferenceRegistry = .standard) {
         self.registry = registry
@@ -251,19 +279,84 @@ final class NyoraPortableSourcePreferenceRegistryStore: @unchecked Sendable {
     }
 
     func replaceAuthoritativeSchemas(_ schemas: [String: [String]]) {
-        var replacement = NyoraPortableSourcePreferenceRegistry.standard
-        for sourceID in schemas.keys.sorted() {
-            replacement = replacement.registering(schemas[sourceID] ?? [], for: sourceID)
-        }
+        let replacement = Self.registry(schemas: schemas)
         lock.lock()
         registry = replacement
+        catalogueResolutionCompleted = true
         lock.unlock()
+    }
+
+    func completeInitialCatalogueResolutionIfNeeded(_ schemas: [String: [String]]?) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !catalogueResolutionCompleted else { return }
+        registry = Self.registry(schemas: schemas ?? [:])
+        catalogueResolutionCompleted = true
+    }
+
+    func hasCompletedCatalogueResolution() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return catalogueResolutionCompleted
     }
 
     func replaceSchema(_ keys: [String], for sourceID: String) {
         lock.lock()
         registry = registry.replacing(keys, for: sourceID)
         lock.unlock()
+    }
+
+    private static func registry(schemas: [String: [String]]) -> NyoraPortableSourcePreferenceRegistry {
+        var replacement = NyoraPortableSourcePreferenceRegistry.standard
+        for sourceID in schemas.keys.sorted() {
+            replacement = replacement.registering(schemas[sourceID] ?? [], for: sourceID)
+        }
+        return replacement
+    }
+}
+
+actor NyoraPortablePreferenceRegistryReadiness {
+    typealias CatalogueResolver = @Sendable () async -> NyoraCatalog.Resolution
+
+    static let live = NyoraPortablePreferenceRegistryReadiness(
+        registryStore: .live,
+        resolveCatalogue: { await NyoraCatalog.resolveAll() }
+    )
+
+    private let registryStore: NyoraPortableSourcePreferenceRegistryStore
+    private let resolveCatalogue: CatalogueResolver
+    private var resolutionTask: Task<Void, Never>?
+
+    init(
+        registryStore: NyoraPortableSourcePreferenceRegistryStore,
+        resolveCatalogue: @escaping CatalogueResolver
+    ) {
+        self.registryStore = registryStore
+        self.resolveCatalogue = resolveCatalogue
+    }
+
+    func waitUntilReady() async {
+        if registryStore.hasCompletedCatalogueResolution() { return }
+        if let resolutionTask {
+            await resolutionTask.value
+            return
+        }
+        let registryStore = registryStore
+        let resolveCatalogue = resolveCatalogue
+        let task = Task {
+            switch await resolveCatalogue() {
+                case let .authoritative(entries):
+                    let schemas = Dictionary(
+                        entries.map { ($0.id, $0.portablePreferenceKeys) },
+                        uniquingKeysWith: { _, latest in latest }
+                    )
+                    registryStore.completeInitialCatalogueResolutionIfNeeded(schemas)
+                case .unavailable:
+                    registryStore.completeInitialCatalogueResolutionIfNeeded(nil)
+            }
+        }
+        resolutionTask = task
+        await task.value
     }
 }
 
