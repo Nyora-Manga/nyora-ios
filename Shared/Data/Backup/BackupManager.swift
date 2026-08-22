@@ -169,7 +169,7 @@ actor NyoraBackupRestoreSession {
 }
 
 final class NyoraApplicationPortableStateSink: NyoraBackupPortableStateSink, @unchecked Sendable {
-    static let shared = NyoraApplicationPortableStateSink()
+    static let shared = NyoraApplicationPortableStateSink(defaults: .standard)
 
     private static let portablePreferences: [(portable: String, defaults: String)] = [
         ("browse.languages", "Browse.languages"),
@@ -180,22 +180,23 @@ final class NyoraApplicationPortableStateSink: NyoraBackupPortableStateSink, @un
         "apikey", "cookie", "credential", "login", "password", "refreshtoken", "secret", "token",
     ]
 
-    private init() {}
+    private let defaults: UserDefaults
+
+    init(defaults: UserDefaults) {
+        self.defaults = defaults
+    }
 
     func snapshot(observedAt: String) -> NyoraPortableApplicationState {
-        let defaults = UserDefaults.standard
         let dictionary = defaults.dictionaryRepresentation()
         let installed = Set(dictionary.compactMap { key, value -> String? in
             guard key.hasSuffix(".parserSource"), let sourceID = value as? String,
                   sourceID.hasPrefix("data:") else { return nil }
-            return sourceID
+            return NyoraSourceIdentity.canonicalDataId(sourceID)
         })
-        let pinned = Set((defaults.stringArray(forKey: "Browse.pinnedList") ?? []).filter { $0.hasPrefix("data:") })
-        let configured = Set(dictionary.keys.compactMap { key -> String? in
-            guard key.hasPrefix("data:"), let separator = key.firstIndex(of: ".") else { return nil }
-            return String(key[..<separator])
-        })
-        let sourceIDs = installed.union(pinned).union(configured)
+        let pinned = Set((defaults.stringArray(forKey: "Browse.pinnedList") ?? [])
+            .filter { $0.hasPrefix("data:") }
+            .map(NyoraSourceIdentity.canonicalDataId))
+        let sourceIDs = installed.union(pinned)
         let sources = sourceIDs.sorted().map { sourceID in
             let prefix = sourceID + "."
             var preferences: [String: NyoraJSONValue] = [:]
@@ -222,18 +223,37 @@ final class NyoraApplicationPortableStateSink: NyoraBackupPortableStateSink, @un
     }
 
     func publish(_ state: NyoraPortableApplicationState) {
-        let defaults = UserDefaults.standard
         let dictionary = defaults.dictionaryRepresentation()
-        let managedSourceIDs = Set(state.sources.map(\.id))
+        let managedSourceIDs = Set(state.sources.map { NyoraSourceIdentity.canonicalDataId($0.id) })
+        let registeredSourceIDs = Set(dictionary.compactMap { key, value -> String? in
+            if key.hasSuffix(".parserSource"), let value = value as? String, value.hasPrefix("data:") {
+                return NyoraSourceIdentity.canonicalDataId(value)
+            }
+            return nil
+        })
+        let existingSourceIDs = registeredSourceIDs.union(managedSourceIDs)
+        let sourcePrefixes = existingSourceIDs.sorted { $0.count > $1.count }
         for key in dictionary.keys {
-            guard let sourceID = managedSourceIDs.first(where: { key.hasPrefix($0 + ".") }),
-                  key != "\(sourceID).parserSource" else { continue }
+            guard let sourceID = sourcePrefixes
+                .first(where: { key.hasPrefix($0 + ".") }) else { continue }
+            if !managedSourceIDs.contains(sourceID) {
+                defaults.removeObject(forKey: key)
+                continue
+            }
+            guard key != "\(sourceID).parserSource" else { continue }
             let portableKey = String(key.dropFirst(sourceID.count + 1))
             if Self.isPortableSourcePreference(portableKey) { defaults.removeObject(forKey: key) }
         }
         for source in state.sources where source.deletedAt == nil {
+            let sourceID = NyoraSourceIdentity.canonicalDataId(source.id)
+            if source.installed {
+                defaults.set(sourceID, forKey: "\(sourceID).parserSource")
+            } else {
+                defaults.removeObject(forKey: "\(sourceID).parserSource")
+            }
             for (key, value) in source.preferences {
-                defaults.set(Self.propertyListValue(value), forKey: "\(source.id).\(key)")
+                guard Self.isPortableSourcePreference(key) else { continue }
+                defaults.set(Self.propertyListValue(value), forKey: "\(sourceID).\(key)")
             }
         }
         let localPinned = (defaults.stringArray(forKey: "Browse.pinnedList") ?? []).filter { !$0.hasPrefix("data:") }
@@ -304,7 +324,7 @@ final class NyoraApplicationBookmarkSink: NyoraBackupBookmarkSink, @unchecked Se
         let localToPortable = Dictionary(uniqueKeysWithValues: identityMap.map { ($0.value, $0.key) })
         var bindings: [String: String] = [:]
         let portable = local.compactMap { bookmark -> NyoraBackupBookmark? in
-            guard bookmark.sourceId.hasPrefix("data:") else { return nil }
+            guard (try? NyoraBackupIdentity.requireRemoteSourceID(bookmark.sourceId)) != nil else { return nil }
             guard let mangaID = try? NyoraBackupIdentity.mangaID(
                 sourceID: bookmark.sourceId,
                 contentKey: bookmark.mangaId
@@ -371,7 +391,9 @@ final class NyoraApplicationBookmarkSink: NyoraBackupBookmarkSink, @unchecked Se
     }
 
     static func portableIDsToReplace(in bookmarks: [NyoraBookmark]) -> Set<String> {
-        Set(bookmarks.lazy.filter { $0.sourceId.hasPrefix("data:") }.map(\.id))
+        Set(bookmarks.lazy.filter {
+            (try? NyoraBackupIdentity.requireRemoteSourceID($0.sourceId)) != nil
+        }.map(\.id))
     }
 
     private struct MangaValue {
@@ -391,7 +413,8 @@ final class NyoraApplicationBookmarkSink: NyoraBackupBookmarkSink, @unchecked Se
         let context = CoreDataManager.shared.container.newBackgroundContext()
         return context.performAndWait {
             var manga: [String: MangaValue] = [:]
-            for object in CoreDataManager.shared.getManga(context: context) where object.sourceId.hasPrefix("data:") {
+            for object in CoreDataManager.shared.getManga(context: context) where
+                (try? NyoraBackupIdentity.requireRemoteSourceID(object.sourceId)) != nil {
                 guard let id = try? NyoraBackupIdentity.mangaID(sourceID: object.sourceId, contentKey: object.id) else {
                     continue
                 }
@@ -403,7 +426,8 @@ final class NyoraApplicationBookmarkSink: NyoraBackupBookmarkSink, @unchecked Se
                 )
             }
             var chapter: [String: ChapterValue] = [:]
-            for object in CoreDataManager.shared.getChapters(context: context) where object.sourceId.hasPrefix("data:") {
+            for object in CoreDataManager.shared.getChapters(context: context) where
+                (try? NyoraBackupIdentity.requireRemoteSourceID(object.sourceId)) != nil {
                 guard let mangaID = try? NyoraBackupIdentity.mangaID(
                     sourceID: object.sourceId,
                     contentKey: object.mangaId

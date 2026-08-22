@@ -189,6 +189,25 @@ struct NyoraBackupReconcilerTests {
         #expect(result.manga[0].updatedAt == newerTimestamp)
     }
 
+    @Test("Fresh live source preference edits replace the durable value")
+    func liveSourcePreferenceEditWins() throws {
+        var durable = try snapshot(archiveID: "11111111-1111-1111-1111-111111111111")
+        durable.sources[0].preferences = ["language": .string("en")]
+        let baseline = structuralProjection(durable)
+        var live = baseline
+        live.sources[0].preferences = ["language": .string("ja")]
+
+        let result = try NyoraBackupReconciler.reconcile(
+            durable: durable,
+            live: live,
+            baseline: baseline,
+            observedAt: newerTimestamp
+        )
+
+        #expect(result.sources[0].preferences == ["language": .string("ja")])
+        #expect(result.sources[0].updatedAt == newerTimestamp)
+    }
+
     @Test("Hard deletes become one stable tombstone carrying durable fields")
     func hardDeleteTombstoneIsStable() throws {
         var durable = try snapshot(archiveID: "11111111-1111-1111-1111-111111111111")
@@ -267,9 +286,6 @@ private func snapshot(archiveID: String) throws -> NyoraBackupSnapshot {
 
 private func structuralProjection(_ snapshot: NyoraBackupSnapshot) -> NyoraBackupSnapshot {
     var result = snapshot
-    result.sources = result.sources.map {
-        var row = $0; row.preferences = [:]; return row
-    }
     result.manga = result.manga.map {
         var row = $0
         row.description = nil

@@ -1,6 +1,16 @@
 import CoreData
 import Foundation
 
+enum NyoraPortableHistoryProgress {
+    static func totalPages(page: Int, percent: Double?) -> Int {
+        let page = max(0, min(page, Int(Int16.max)))
+        guard let percent, percent.isFinite, percent > 0 else { return page }
+        let quotient = Double(page) / percent
+        guard quotient.isFinite, quotient < Double(Int16.max) else { return Int(Int16.max) }
+        return max(page, Int(quotient.rounded()))
+    }
+}
+
 struct NyoraCoreDataMaterializer {
     struct Result {
         let bookmarks: [NyoraBackupBookmark]
@@ -13,7 +23,7 @@ struct NyoraCoreDataMaterializer {
         categoryMap: inout [String: String],
         bookmarkMap: inout [String: String]
     ) throws -> Result {
-        let portableManga = snapshot.manga.filter { $0.sourceID.hasPrefix("data:") }
+        let portableManga = snapshot.manga.filter { isPortableSource($0.sourceID) }
         let activeManga = portableManga.filter { $0.deletedAt == nil }
         let mangaRows = Dictionary(uniqueKeysWithValues: activeManga.map { ($0.id, $0) })
         let activeChapters = snapshot.chapters.filter { $0.deletedAt == nil && mangaRows[$0.mangaID] != nil }
@@ -106,7 +116,7 @@ struct NyoraCoreDataMaterializer {
         in context: NSManagedObjectContext
     ) throws -> [String: NSManagedObject] {
         let existing = try fetch("Manga", in: context)
-        let portable = existing.filter { string("sourceId", on: $0)?.hasPrefix("data:") == true }
+        let portable = existing.filter { isPortableSource(string("sourceId", on: $0) ?? "") }
         let activeRows = rows.filter { $0.deletedAt == nil }
         let allRowsByKey = Dictionary(uniqueKeysWithValues: rows.map {
             (compoundKey($0.sourceID, $0.contentKey), $0)
@@ -147,7 +157,7 @@ struct NyoraCoreDataMaterializer {
         in context: NSManagedObjectContext
     ) throws -> [String: NSManagedObject] {
         let existing = try fetch("Chapter", in: context)
-        let portable = existing.filter { string("sourceId", on: $0)?.hasPrefix("data:") == true }
+        let portable = existing.filter { isPortableSource(string("sourceId", on: $0) ?? "") }
         let mangaDetails = Dictionary(uniqueKeysWithValues: manga.map {
             ($0.key, (string("sourceId", on: $0.value) ?? "", string("id", on: $0.value) ?? ""))
         })
@@ -206,7 +216,8 @@ struct NyoraCoreDataMaterializer {
         }
         let activeMangaObjectIDs = Set(active.keys.compactMap { manga[$0]?.objectID })
         for object in existing {
-            guard let parent = relationship("manga", on: object), string("sourceId", on: parent)?.hasPrefix("data:") == true else { continue }
+            guard let parent = relationship("manga", on: object),
+                  isPortableSource(string("sourceId", on: parent) ?? "") else { continue }
             if !activeMangaObjectIDs.contains(parent.objectID) {
                 set(true, for: "nyoraBackupExcluded", on: object)
             }
@@ -248,12 +259,7 @@ struct NyoraCoreDataMaterializer {
             set(false, for: "nyoraBackupExcluded", on: object)
             set(nil, for: "nyoraDeletedAt", on: object)
             let page = max(0, row.page ?? 0)
-            let total: Int
-            if let percent = row.percent, percent > 0 {
-                total = max(page, Int((Double(page) / percent).rounded()))
-            } else {
-                total = page
-            }
+            let total = NyoraPortableHistoryProgress.totalPages(page: page, percent: row.percent)
             set(manga.sourceID, for: "sourceId", on: object)
             set(manga.contentKey, for: "mangaId", on: object)
             set(nativeChapterID, for: "chapterId", on: object)
@@ -264,7 +270,7 @@ struct NyoraCoreDataMaterializer {
             set(date(row.updatedAt), for: "nyoraUpdatedAt", on: object)
             set(chapter, for: "chapter", on: object)
         }
-        for object in existing where string("sourceId", on: object)?.hasPrefix("data:") == true {
+        for object in existing where isPortableSource(string("sourceId", on: object) ?? "") {
             let key = chapterKey(
                 string("sourceId", on: object) ?? "",
                 string("mangaId", on: object) ?? "",
@@ -284,7 +290,7 @@ struct NyoraCoreDataMaterializer {
         in context: NSManagedObjectContext
     ) throws {
         let existing = try fetch("Track", in: context)
-        let portable = existing.filter { string("sourceId", on: $0)?.hasPrefix("data:") == true }
+        let portable = existing.filter { isPortableSource(string("sourceId", on: $0) ?? "") }
         func nativeID(_ row: NyoraBackupTracking) -> String {
             let prefix = row.service + ":"
             return row.id.hasPrefix(prefix) ? String(row.id.dropFirst(prefix.count)) : row.id
@@ -331,13 +337,43 @@ struct NyoraCoreDataMaterializer {
         _ snapshot: NyoraBackupSnapshot,
         in context: NSManagedObjectContext
     ) throws {
+        let installedSourceIDs = Set(snapshot.sources.compactMap { row -> String? in
+            guard row.deletedAt == nil, row.installed,
+                  let id = try? NyoraBackupIdentity.requireRemoteSourceID(row.id) else { return nil }
+            return id
+        })
+        let sourceObjects = try fetch("Source", in: context)
+        var sourcesByID: [String: NSManagedObject] = [:]
+        for object in sourceObjects {
+            guard let id = string("id", on: object), isPortableSource(id) else { continue }
+            if installedSourceIDs.contains(id) {
+                sourcesByID[id] = sourcesByID[id] ?? object
+            } else {
+                context.delete(object)
+            }
+        }
+        for id in installedSourceIDs.sorted() where sourcesByID[id] == nil {
+            let object = insert("Source", in: context)
+            let configuration = CustomSourceConfig.nyora(
+                key: id,
+                name: String(id.dropFirst("data:".count)),
+                server: "",
+                parserSource: id,
+                lang: "multi"
+            )
+            set(id, for: "id", on: object)
+            set("1", for: "apiVersion", on: object)
+            set(configuration.encode() as NSObject, for: "customSource", on: object)
+            sourcesByID[id] = object
+        }
+
         try replaceRows(
             entity: "NyoraPortableSourceState",
             key: "id",
             retaining: Set(snapshot.sources.map(\.id)),
             in: context
         )
-        for row in snapshot.sources where row.id.hasPrefix("data:") {
+        for row in snapshot.sources where isPortableSource(row.id) {
             let object = try upsert(entity: "NyoraPortableSourceState", key: "id", value: row.id, in: context)
             set(row.id, for: "id", on: object)
             set(row.catalogueRevision, for: "catalogueRevision", on: object)
@@ -444,5 +480,9 @@ struct NyoraCoreDataMaterializer {
 
     private func trackKey(_ sourceID: String, _ mangaID: String, _ service: String, _ id: String) -> String {
         chapterKey(sourceID, mangaID, service) + "\u{0}" + id
+    }
+
+    private func isPortableSource(_ sourceID: String) -> Bool {
+        (try? NyoraBackupIdentity.requireRemoteSourceID(sourceID)) != nil
     }
 }

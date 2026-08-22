@@ -81,9 +81,36 @@ struct NyoraBackupCoreDataTests {
         #expect(harness.portableState.publicationCount == 1)
         #expect(harness.portableState.state.sources.single?.pinned == false)
         #expect(harness.portableState.state.preferences.single?.value == .array([.string("ja")]))
+        #expect(try await harness.sourceIDs() == [sourceID])
         let projected = try await harness.repository.project(archiveID: secondArchiveID, createdAt: newerTimestamp)
         #expect(projected.sources.single?.preferences == replacement.sources.single?.preferences)
         #expect(projected.preferences == replacement.preferences)
+    }
+
+    @Test("Export observes fresh per-source preference edits")
+    func exportObservesFreshSourcePreferences() async throws {
+        let harness = try await Harness()
+        try await harness.seedPortableGraph(categoryTitle: "Shelf")
+        harness.portableState.state = .init(sources: [
+            .init(
+                id: sourceID,
+                catalogueRevision: "",
+                installed: true,
+                preferences: ["language": .string("en")],
+                updatedAt: timestamp
+            ),
+        ])
+        _ = try await harness.repository.export(archiveID: archiveID, observedAt: timestamp)
+        harness.portableState.state.sources[0].preferences = ["language": .string("ja")]
+        harness.portableState.state.sources[0].updatedAt = newerTimestamp
+
+        let edited = try await harness.repository.export(
+            archiveID: secondArchiveID,
+            observedAt: newerTimestamp
+        )
+
+        #expect(edited.snapshot.sources.single?.preferences == ["language": .string("ja")])
+        #expect(edited.snapshot.sources.single?.updatedAt == newerTimestamp)
     }
 
     @Test("First export persists category identity and timestamps and then stays byte-stable")
@@ -136,6 +163,51 @@ struct NyoraBackupCoreDataTests {
         #expect(visibility.lastUpdated == deviceDate)
         #expect(visibility.readingSessions == 1)
         #expect(visibility.excludedLibraryMatchesVisible == false)
+    }
+
+    @Test("Tombstoned category, manga, and chapter rows are hidden by ordinary visibility")
+    func tombstonesAreNotVisible() async throws {
+        let harness = try await Harness()
+        try await harness.seedPortableGraph(categoryTitle: "Shelf")
+        try await harness.tombstonePortableGraph()
+
+        let result = try await harness.portableGraphVisibility()
+        #expect(result.categories == 0)
+        #expect(result.manga == 0)
+        #expect(result.chapters == 0)
+        #expect(result.categoryExists == false)
+        #expect(result.mangaExists == false)
+        #expect(result.chapterExists == false)
+    }
+
+    @Test("Replace restores the installed source set and clears absent source preferences")
+    func replaceInstalledSourcesAndPreferences() async throws {
+        let suite = "NyoraBackupCoreDataTests.\(#function).\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("data:old", forKey: "data:old.parserSource")
+        defaults.set("old", forKey: "data:old.language")
+        defaults.set("secret", forKey: "data:old.apiToken")
+        defaults.set("data:kept", forKey: "data:kept.parserSource")
+        defaults.set("stale", forKey: "data:kept.language")
+        let sink = NyoraApplicationPortableStateSink(defaults: defaults)
+
+        sink.publish(.init(sources: [
+            .init(
+                id: "data:kept",
+                catalogueRevision: "",
+                installed: true,
+                pinned: false,
+                preferences: ["language": .string("ja")],
+                updatedAt: timestamp
+            ),
+        ]))
+
+        #expect(defaults.string(forKey: "data:kept.parserSource") == "data:kept")
+        #expect(defaults.string(forKey: "data:kept.language") == "ja")
+        #expect(defaults.object(forKey: "data:old.parserSource") == nil)
+        #expect(defaults.object(forKey: "data:old.language") == nil)
+        #expect(defaults.object(forKey: "data:old.apiToken") == nil)
     }
 
     @Test("Durable archive, baseline, and collision-safe maps survive repository restart")
@@ -377,6 +449,58 @@ struct NyoraBackupCoreDataTests {
         #expect(try await harness.mangaSources() == ["123456789", "parser:MANGADEX"])
     }
 
+    @Test("Legacy cleanup requires a nonempty authoritative catalogue and completes once")
+    func legacyCleanupCatalogueGate() async throws {
+        let harness = try await Harness()
+        try await harness.seedLegacyAliases()
+        let completion = CompletionRecorder()
+
+        let unavailable = try await NyoraLegacySourceMigration.runIfAuthoritative(
+            container: harness.container,
+            aliases: [:],
+            catalogueIsAuthoritative: false,
+            catalogueEntryCount: 0,
+            alreadyCompleted: false,
+            markCompleted: { completion.completed = true }
+        )
+        #expect(unavailable == false)
+        #expect(completion.completed == false)
+        #expect(try await harness.mangaSources() == ["123456789", "parser:MANGADEX"])
+
+        let empty = try await NyoraLegacySourceMigration.runIfAuthoritative(
+            container: harness.container,
+            aliases: [:],
+            catalogueIsAuthoritative: true,
+            catalogueEntryCount: 0,
+            alreadyCompleted: false,
+            markCompleted: { completion.completed = true }
+        )
+        #expect(empty == false)
+        #expect(try await harness.mangaSources() == ["123456789", "parser:MANGADEX"])
+
+        let migrated = try await NyoraLegacySourceMigration.runIfAuthoritative(
+            container: harness.container,
+            aliases: ["parser:MANGADEX": sourceID],
+            catalogueIsAuthoritative: true,
+            catalogueEntryCount: 1,
+            alreadyCompleted: false,
+            markCompleted: { completion.completed = true }
+        )
+        #expect(migrated == true)
+        #expect(completion.completed == true)
+        #expect(try await harness.mangaSources() == [sourceID])
+
+        let second = try await NyoraLegacySourceMigration.runIfAuthoritative(
+            container: harness.container,
+            aliases: ["unexpected": "data:unexpected"],
+            catalogueIsAuthoritative: true,
+            catalogueEntryCount: 1,
+            alreadyCompleted: true,
+            markCompleted: { Issue.record("completed migration ran twice") }
+        )
+        #expect(second == false)
+    }
+
     @Test("Cancellation immediately before save rolls back and publishes nothing")
     func cancellationRollsBack() async throws {
         var checks = 0
@@ -420,6 +544,10 @@ struct NyoraBackupCoreDataTests {
 }
 
 private enum TestFailure: Error { case save }
+
+private final class CompletionRecorder: @unchecked Sendable {
+    var completed = false
+}
 
 private final class RecordingBookmarks: NyoraBackupBookmarkSink, @unchecked Sendable {
     var rows: [NyoraBackupBookmark] = []
@@ -627,6 +755,53 @@ private final class Harness: @unchecked Sendable {
         }
     }
 
+    func tombstonePortableGraph() async throws {
+        try await container.performBackgroundTask { context in
+            let deleted = Date(timeIntervalSince1970: 1_776_729_600)
+            for entity in ["Category", "Manga", "Chapter"] {
+                for object in try context.fetch(NSFetchRequest<NSManagedObject>(entityName: entity)) {
+                    object.setValue(false, forKey: "nyoraBackupExcluded")
+                    object.setValue(deleted, forKey: "nyoraDeletedAt")
+                }
+            }
+            try context.save()
+        }
+    }
+
+    struct PortableGraphVisibility: Sendable {
+        let categories: Int
+        let manga: Int
+        let chapters: Int
+        let categoryExists: Bool
+        let mangaExists: Bool
+        let chapterExists: Bool
+    }
+
+    func portableGraphVisibility() async throws -> PortableGraphVisibility {
+        try await container.performBackgroundTask { context in
+            let category = CategoryObject.fetchRequest()
+            category.predicate = NyoraCoreDataVisibility.visiblePredicate
+            let manga = MangaObject.fetchRequest()
+            manga.predicate = NyoraCoreDataVisibility.visiblePredicate
+            let chapter = ChapterObject.fetchRequest()
+            chapter.predicate = NyoraCoreDataVisibility.visiblePredicate
+            return PortableGraphVisibility(
+                categories: try context.count(for: category),
+                manga: try context.count(for: manga),
+                chapters: try context.count(for: chapter),
+                categoryExists: NyoraCoreDataVisibility.visiblePredicate.evaluate(
+                    with: try #require(context.fetch(CategoryObject.fetchRequest()).first)
+                ),
+                mangaExists: NyoraCoreDataVisibility.visiblePredicate.evaluate(
+                    with: try #require(context.fetch(MangaObject.fetchRequest()).first)
+                ),
+                chapterExists: NyoraCoreDataVisibility.visiblePredicate.evaluate(
+                    with: try #require(context.fetch(ChapterObject.fetchRequest()).first)
+                )
+            )
+        }
+    }
+
     struct VisibilityResult: @unchecked Sendable {
         let rawCategories: Int
         let visibleCategories: Int
@@ -720,6 +895,12 @@ private final class Harness: @unchecked Sendable {
     func historySources() async throws -> [String] {
         try await container.performBackgroundTask { context in
             try context.fetch(HistoryObject.fetchRequest()).map(\.sourceId).sorted()
+        }
+    }
+
+    func sourceIDs() async throws -> [String] {
+        try await container.performBackgroundTask { context in
+            try context.fetch(SourceObject.fetchRequest()).compactMap(\.id).sorted()
         }
     }
 

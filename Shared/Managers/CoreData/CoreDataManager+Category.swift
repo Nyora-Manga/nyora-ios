@@ -48,7 +48,9 @@ extension CoreDataManager {
     /// Get category objects for a library manga.
     func getCategories(sourceId: String, mangaId: String, context: NSManagedObjectContext? = nil) -> [CategoryObject] {
         let libraryObject = getLibraryManga(sourceId: sourceId, mangaId: mangaId, context: context)
-        return (libraryObject?.categories?.allObjects as? [CategoryObject]) ?? []
+        return ((libraryObject?.categories?.allObjects as? [CategoryObject]) ?? []).filter {
+            NyoraCoreDataVisibility.visiblePredicate.evaluate(with: $0)
+        }
     }
 
     func getCategoryTitles(

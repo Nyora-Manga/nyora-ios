@@ -21,6 +21,7 @@ class SourceManager {
         "Flag", "Data", "General", "Library", "Browse", "History", "Reader", "Tracker",
         "Tracking", "AutomaticBackups", "Downloads", "Manga", "Logs", "Search", "Token"
     ]
+    private static let legacyDataIDMigrationKey = "Nyora.legacyDataIDMigration.v1"
 
     static let directory = FileManager.default.applicationSupportDirectory.appendingPathComponent("Sources", isDirectory: true)
     static let oldDirectory = FileManager.default.documentDirectory.appendingPathComponent("Sources", isDirectory: true) // used for migration
@@ -165,9 +166,7 @@ class SourceManager {
         lang: String,
         installOnServer: Bool = true
     ) async -> String {
-        let parserSource = parserSource.hasPrefix("data:")
-            ? parserSource
-            : NyoraSourceIdentity.canonicalDataId(parserSource)
+        let parserSource = NyoraSourceIdentity.canonicalDataId(parserSource)
         // already installed? (match by the bound parser source id)
         if let existing = sources.first(where: {
             UserDefaults.standard.string(forKey: "\($0.key).parserSource") == parserSource
@@ -209,14 +208,15 @@ class SourceManager {
     /// Rebind old `parser:*`/`DD_*` installs to live catalogue rows without changing their
     /// Aidoku source keys or manga/chapter identities.
     private func migrateNyoraSourcesToDataIds() async {
-        let catalogue = await NyoraCatalog.fetchAll()
+        let resolution = await NyoraCatalog.resolveAll()
+        guard case let .authoritative(catalogue) = resolution else { return }
         var aliases: [String: String] = [:]
         var configurations: [String: Data] = [:]
         var committedSettings: [(oldKey: String, dataID: String)] = []
         for source in sources {
             guard let stored = UserDefaults.standard.string(forKey: "\(source.key).parserSource") else { continue }
             let dataId = stored.hasPrefix("data:")
-                ? stored
+                ? NyoraSourceIdentity.canonicalDataId(stored)
                 : NyoraSourceIdentity.currentDataId(for: stored, in: catalogue)
             guard let dataId, dataId.hasPrefix("data:") else { continue }
             aliases[source.key] = dataId
@@ -235,29 +235,31 @@ class SourceManager {
             configurations[dataId] = config.encode()
             committedSettings.append((source.key, dataId))
         }
+        let settingsToCommit = committedSettings
         do {
-            try await NyoraLegacySourceMigration.run(
+            let migrated = try await NyoraLegacySourceMigration.runIfAuthoritative(
                 container: CoreDataManager.shared.container,
                 aliases: aliases,
-                sourceConfigurations: configurations
+                sourceConfigurations: configurations,
+                catalogueIsAuthoritative: true,
+                catalogueEntryCount: catalogue.count,
+                alreadyCompleted: UserDefaults.standard.bool(forKey: Self.legacyDataIDMigrationKey),
+                markCompleted: {
+                    for setting in settingsToCommit {
+                        UserDefaults.standard.set(setting.dataID, forKey: "\(setting.dataID).parserSource")
+                        if setting.oldKey != setting.dataID {
+                            UserDefaults.standard.removeObject(forKey: "\(setting.oldKey).parserSource")
+                        }
+                    }
+                    UserDefaults.standard.set(true, forKey: Self.legacyDataIDMigrationKey)
+                }
             )
+            guard migrated else { return }
         } catch {
             LogManager.logger.error("Nyora source migration failed: \(error.localizedDescription)")
             return
         }
-        var migrated = false
-        for setting in committedSettings {
-            let oldKey = setting.oldKey
-            let dataId = setting.dataID
-            UserDefaults.standard.set(dataId, forKey: "\(dataId).parserSource")
-            if oldKey != dataId {
-                UserDefaults.standard.removeObject(forKey: "\(oldKey).parserSource")
-                migrated = true
-            }
-        }
-        if migrated {
-            await reloadSources()
-        }
+        await reloadSources()
     }
 
     /// The parser-source ids currently installed as Nyora sources.

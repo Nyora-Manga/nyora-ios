@@ -203,6 +203,23 @@ struct NyoraBackupValidationTests {
         }
     }
 
+    @Test("History percentages are bounded and tiny finite values cannot overflow materialization")
+    func historyPercentageBounds() throws {
+        let base = try snapshot()
+        for percent in [-0.0001, 1.0001] {
+            var invalid = base
+            invalid.history[0].percent = percent
+            #expect(throws: NyoraBackupCodec.Error.self) { try NyoraBackupCodec.encode(invalid) }
+        }
+
+        #expect(
+            NyoraPortableHistoryProgress.totalPages(
+                page: 1,
+                percent: Double.leastNonzeroMagnitude
+            ) == Int(Int16.max)
+        )
+    }
+
     private func fixtureBytes() throws -> Data {
         let url = try #require(Bundle(for: ValidationFixtureToken.self).url(forResource: "golden-minimal", withExtension: "nyorabk"))
         return try Data(contentsOf: url)

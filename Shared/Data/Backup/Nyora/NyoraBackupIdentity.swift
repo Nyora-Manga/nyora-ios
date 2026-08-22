@@ -6,6 +6,7 @@ enum NyoraBackupIdentity {
         case invalidRemoteSourceID
         case emptyContentKey
         case invalidMangaID
+        case invalidChapterID
         case emptyChapterKey
     }
 
@@ -30,6 +31,12 @@ enum NyoraBackupIdentity {
         guard mangaID.wholeMatch(of: digestPattern) != nil else { throw Error.invalidMangaID }
         guard !chapterKey.isEmpty else { throw Error.emptyChapterKey }
         return digest("\(mangaID)\0\(chapterKey)")
+    }
+
+    static func historyID(mangaID: String, chapterID: String) throws -> String {
+        guard mangaID.wholeMatch(of: digestPattern) != nil else { throw Error.invalidMangaID }
+        guard chapterID.wholeMatch(of: digestPattern) != nil else { throw Error.invalidChapterID }
+        return digest("\(mangaID)\0\(chapterID)")
     }
 
     static func isCanonicalEntityID(_ value: String) -> Bool {

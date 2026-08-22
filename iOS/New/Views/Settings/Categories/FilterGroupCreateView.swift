@@ -196,7 +196,7 @@ extension FilterGroupCreateView {
             let allCategoryAndGroupTitles = CoreDataManager.shared.getCategoryTitles(excludeFilterGroups: false, context: context)
 
             let request = LibraryMangaObject.fetchRequest()
-            request.predicate = NSPredicate(format: "manga != nil")
+            request.predicate = NyoraCoreDataVisibility.combining(NSPredicate(format: "manga != nil"))
             let libraryObjects = (try? context.fetch(request)) ?? []
 
             var sourceKeys: Set<String> = []
@@ -208,7 +208,9 @@ extension FilterGroupCreateView {
             var filters: [LibraryFilter] = []
             if let editingGroupTitle {
                 let request = CategoryObject.fetchRequest()
-                request.predicate = NSPredicate(format: "title == %@", editingGroupTitle)
+                request.predicate = NyoraCoreDataVisibility.combining(
+                    NSPredicate(format: "title == %@", editingGroupTitle)
+                )
                 request.fetchLimit = 1
                 if
                     let category = (try? context.fetch(request))?.first,

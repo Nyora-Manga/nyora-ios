@@ -113,7 +113,9 @@ struct LocalLibraryView: View {
     private func load() async {
         let items = await CoreDataManager.shared.container.performBackgroundTask { context -> [AidokuRunner.Manga] in
             let request = MangaObject.fetchRequest()
-            request.predicate = NSPredicate(format: "sourceId == %@", LocalSourceRunner.sourceKey)
+            request.predicate = NyoraCoreDataVisibility.combining(
+                NSPredicate(format: "sourceId == %@", LocalSourceRunner.sourceKey)
+            )
             let objects = (try? context.fetch(request)) ?? []
             return objects.map { $0.toNewManga() }
         }

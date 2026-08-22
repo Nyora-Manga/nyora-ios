@@ -563,6 +563,9 @@ enum NyoraBackupCodec {
         for history in snapshot.history {
             try validateRow(id: history.id, updatedAt: history.updatedAt, deletedAt: history.deletedAt)
             try NyoraBackupNumericValidator.requireFinite(history.percent)
+            guard history.percent.map({ (0...1).contains($0) }) ?? true else {
+                throw Error.invalidArchive
+            }
             guard mangaIDs.contains(history.mangaID),
                   history.chapterID.map({ chapterByID[$0]?.mangaID == history.mangaID }) ?? true else {
                 throw Error.invalidArchive

@@ -12,12 +12,16 @@ extension CoreDataManager {
 
     /// Remove all history objects.
     func clearManga(context: NSManagedObjectContext? = nil) {
-        clear(request: MangaObject.fetchRequest(), context: context)
+        let request = MangaObject.fetchRequest()
+        request.predicate = NyoraCoreDataVisibility.visiblePredicate
+        clear(request: request, context: context)
     }
 
     /// Gets all manga objects.
     func getManga(context: NSManagedObjectContext? = nil) -> [MangaObject] {
-        (try? (context ?? self.context).fetch(MangaObject.fetchRequest())) ?? []
+        let request = MangaObject.fetchRequest()
+        request.predicate = NyoraCoreDataVisibility.visiblePredicate
+        return (try? (context ?? self.context).fetch(request)) ?? []
     }
 
     /// Get a particular manga object.
@@ -28,7 +32,9 @@ extension CoreDataManager {
     ) -> MangaObject? {
         let context = context ?? self.context
         let request = MangaObject.fetchRequest()
-        request.predicate = NSPredicate(format: "sourceId == %@ AND id == %@", sourceId, mangaId)
+        request.predicate = NyoraCoreDataVisibility.combining(
+            NSPredicate(format: "sourceId == %@ AND id == %@", sourceId, mangaId)
+        )
         request.fetchLimit = 1
         return (try? context.fetch(request))?.first
     }
@@ -63,7 +69,9 @@ extension CoreDataManager {
     ) -> Bool {
         let context = context ?? self.context
         let request = MangaObject.fetchRequest()
-        request.predicate = NSPredicate(format: "id == %@ AND sourceId == %@", mangaId, sourceId)
+        request.predicate = NyoraCoreDataVisibility.combining(
+            NSPredicate(format: "id == %@ AND sourceId == %@", mangaId, sourceId)
+        )
         request.fetchLimit = 1
         return (try? context.count(for: request)) ?? 0 > 0
     }
@@ -154,7 +162,9 @@ extension CoreDataManager {
     func getMangaSourceReadingMode(sourceId: String, mangaId: String, context: NSManagedObjectContext? = nil) -> Int {
         let context = context ?? self.context
         let request = MangaObject.fetchRequest()
-        request.predicate = NSPredicate(format: "id == %@ AND sourceId == %@", mangaId, sourceId)
+        request.predicate = NyoraCoreDataVisibility.combining(
+            NSPredicate(format: "id == %@ AND sourceId == %@", mangaId, sourceId)
+        )
         request.fetchLimit = 1
         request.propertiesToFetch = ["viewer"]
         return Int((try? context.fetch(request))?.first?.viewer ?? -1)
@@ -173,7 +183,9 @@ extension CoreDataManager {
     ) -> ChapterFilters {
         let context = context ?? self.context
         let request = MangaObject.fetchRequest()
-        request.predicate = NSPredicate(format: "id == %@ AND sourceId == %@", mangaId, sourceId)
+        request.predicate = NyoraCoreDataVisibility.combining(
+            NSPredicate(format: "id == %@ AND sourceId == %@", mangaId, sourceId)
+        )
         request.fetchLimit = 1
         request.propertiesToFetch = ["chapterFlags", "langFilter", "scanlatorFilter"]
         let object = (try? context.fetch(request))?.first

@@ -506,9 +506,27 @@ private final class NyoraCatalogueRedirectDelegate: NSObject, URLSessionTaskDele
 // MARK: - Catalog fetch (repository listing)
 
 enum NyoraCatalog {
+    enum Resolution: Sendable {
+        case authoritative([NyoraCatalogEntry])
+        case unavailable
+    }
+
+    static func resolveAll() async -> Resolution {
+        do {
+            let entries = try await NyoraHelper().catalog()
+            guard !entries.isEmpty else { return .unavailable }
+            return .authoritative(entries)
+        } catch {
+            return .unavailable
+        }
+    }
+
     /// Fetch every parser source the on-device engine offers, for the "add source" list.
     static func fetchAll() async -> [NyoraCatalogEntry] {
-        (try? await NyoraHelper().catalog()) ?? []
+        switch await resolveAll() {
+            case let .authoritative(entries): entries
+            case .unavailable: []
+        }
     }
 
     /// Curated set of bundled data-driven sources.
@@ -519,9 +537,9 @@ enum NyoraCatalog {
         "data:asurascans",
         "data:batoto",
         "data:mangago",
-        "data:MANGAPILL",
-        "data:WEBTOONS",
-        "data:WEEBCENTRAL",
+        "data:mangapill",
+        "data:webtoons",
+        "data:weebcentral",
     ]
 }
 
@@ -592,7 +610,7 @@ struct NyoraCatalogEntry: Decodable, Sendable, Identifiable, Hashable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        id = try c.decode(String.self, forKey: .id)
+        id = NyoraSourceIdentity.canonicalDataId(try c.decode(String.self, forKey: .id))
         name = try c.decode(String.self, forKey: .name)
         lang = (try? c.decode(String.self, forKey: .lang)) ?? ""
         isNsfw = (try? c.decode(Bool.self, forKey: .isNsfw)) ?? false
@@ -602,7 +620,7 @@ struct NyoraCatalogEntry: Decodable, Sendable, Identifiable, Hashable {
 
     /// Memberwise init retained for constructing entries in code (e.g. seeding).
     init(id: String, name: String, lang: String, isNsfw: Bool = false, contentType: String? = nil, domain: String? = nil) {
-        self.id = id
+        self.id = NyoraSourceIdentity.canonicalDataId(id)
         self.name = name
         self.lang = lang
         self.isNsfw = isNsfw

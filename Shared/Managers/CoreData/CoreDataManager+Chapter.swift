@@ -12,19 +12,23 @@ extension CoreDataManager {
 
     /// Remove all chapter objects.
     func clearChapters(context: NSManagedObjectContext? = nil) {
-        clear(request: ChapterObject.fetchRequest(), context: context)
+        let request = ChapterObject.fetchRequest()
+        request.predicate = NyoraCoreDataVisibility.visiblePredicate
+        clear(request: request, context: context)
     }
 
     /// Gets all chapter objects.
     func getChapters(context: NSManagedObjectContext? = nil) -> [ChapterObject] {
-        (try? (context ?? self.context).fetch(ChapterObject.fetchRequest())) ?? []
+        let request = ChapterObject.fetchRequest()
+        request.predicate = NyoraCoreDataVisibility.visiblePredicate
+        return (try? (context ?? self.context).fetch(request)) ?? []
     }
 
     /// Gets all chapter objects for a source.
     func getChapters(sourceId: String, context: NSManagedObjectContext? = nil) -> [ChapterObject] {
         let context = context ?? self.context
         let request = ChapterObject.fetchRequest()
-        request.predicate = NSPredicate(format: "sourceId == %@", sourceId)
+        request.predicate = NyoraCoreDataVisibility.combining(NSPredicate(format: "sourceId == %@", sourceId))
         return (try? context.fetch(request)) ?? []
     }
 
@@ -37,10 +41,10 @@ extension CoreDataManager {
     ) -> ChapterObject? {
         let context = context ?? self.context
         let request = ChapterObject.fetchRequest()
-        request.predicate = NSPredicate(
+        request.predicate = NyoraCoreDataVisibility.combining(NSPredicate(
             format: "id == %@ AND mangaId == %@ AND sourceId == %@ ",
             chapterId, mangaId, sourceId
-        )
+        ))
         request.fetchLimit = 1
         return (try? context.fetch(request))?.first
     }
@@ -49,10 +53,10 @@ extension CoreDataManager {
     func getChapters(sourceId: String, mangaId: String, context: NSManagedObjectContext? = nil) -> [ChapterObject] {
         let context = context ?? self.context
         let request = ChapterObject.fetchRequest()
-        request.predicate = NSPredicate(
+        request.predicate = NyoraCoreDataVisibility.combining(NSPredicate(
             format: "mangaId == %@ AND sourceId == %@",
             mangaId, sourceId
-        )
+        ))
         request.sortDescriptors = [NSSortDescriptor(key: "sourceOrder", ascending: true)]
         return (try? context.fetch(request)) ?? []
     }
@@ -103,10 +107,10 @@ extension CoreDataManager {
     func hasChapter(sourceId: String, mangaId: String, chapterId: String, context: NSManagedObjectContext? = nil) -> Bool {
         let context = context ?? self.context
         let request = ChapterObject.fetchRequest()
-        request.predicate = NSPredicate(
+        request.predicate = NyoraCoreDataVisibility.combining(NSPredicate(
             format: "id == %@ AND mangaId == %@ AND sourceId == %@ ",
             chapterId, mangaId, sourceId
-        )
+        ))
         request.fetchLimit = 1
         return (try? context.count(for: request)) ?? 0 > 0
     }
@@ -243,6 +247,7 @@ extension CoreDataManager {
                 sourceId, mangaId
             )
         }
+        request.predicate = NyoraCoreDataVisibility.combining(request.predicate)
         return (try? context.count(for: request)) ?? 0
     }
 
@@ -288,6 +293,7 @@ extension CoreDataManager {
                 sourceId, mangaId
             )
         }
+        request.predicate = NyoraCoreDataVisibility.combining(request.predicate)
         return (try? context.count(for: request)) ?? 0
     }
 }

@@ -20,8 +20,11 @@ enum NyoraSyncIdentity {
     enum Error: Swift.Error { case invalidSourceID }
 
     static func sourceID(_ value: String) throws -> String {
-        guard value.hasPrefix("data:"), value.count > "data:".count else { throw Error.invalidSourceID }
-        return value
+        let canonical = value.lowercased()
+        guard (try? NyoraBackupIdentity.requireRemoteSourceID(canonical)) != nil else {
+            throw Error.invalidSourceID
+        }
+        return canonical
     }
 
     static func mangaID(sourceID: String, contentKey: String) throws -> String {
@@ -30,12 +33,31 @@ enum NyoraSyncIdentity {
     }
 }
 
+enum NyoraSyncPortableIdentity {
+    enum Error: Swift.Error { case invalidUUID }
+
+    static func categoryID(_ value: String) throws -> String { try canonicalUUID(value) }
+    static func bookmarkID(_ value: String) throws -> String { try canonicalUUID(value) }
+
+    static func historyID(mangaID: String, chapterID: String) throws -> String {
+        try NyoraBackupIdentity.historyID(mangaID: mangaID, chapterID: chapterID)
+    }
+
+    private static func canonicalUUID(_ value: String) throws -> String {
+        guard let uuid = UUID(uuidString: value) else { throw Error.invalidUUID }
+        return uuid.uuidString.lowercased()
+    }
+}
+
 /// Fair process-wide read/write gate shared by cloud sync and backup restore.
 /// Sync cycles are readers; a restore is the single writer. A waiting restore
 /// prevents new sync readers from starving it.
 final class NyoraIOSSyncBarrier: NyoraBackupSyncBarrier, @unchecked Sendable {
     static let shared = NyoraIOSSyncBarrier {
-        Task { @MainActor in _ = try? await NyoraSyncClient.shared.syncNow() }
+        Task { @MainActor in
+            await SourceManager.shared.reloadSources()
+            _ = try? await NyoraSyncClient.shared.syncNow()
+        }
     }
 
     private let condition = NSCondition()
@@ -258,16 +280,39 @@ final class NyoraSyncClient: ObservableObject {
         (try? NyoraSyncIdentity.mangaID(sourceID: sourceId, contentKey: mangaKey)) ?? ""
     }
 
+    private nonisolated static func chapterId(
+        sourceId: String,
+        mangaKey: String,
+        chapterKey: String
+    ) -> String {
+        guard let mangaID = try? NyoraSyncIdentity.mangaID(sourceID: sourceId, contentKey: mangaKey) else {
+            return ""
+        }
+        return (try? NyoraBackupIdentity.chapterID(mangaID: mangaID, chapterKey: chapterKey)) ?? ""
+    }
+
+    private nonisolated static func nativeChapterKey(
+        wireID: String,
+        mangaID: String,
+        chapters: [ChapterObject]
+    ) -> String? {
+        guard NyoraBackupIdentity.isCanonicalEntityID(wireID) else { return wireID }
+        return chapters.first { chapter in
+            (try? NyoraBackupIdentity.chapterID(mangaID: mangaID, chapterKey: chapter.id)) == wireID
+        }?.id
+    }
+
     private nonisolated static func sourceID(from row: [String: Any]) -> String? {
-        if let direct = row["source_id"] as? String, (try? NyoraSyncIdentity.sourceID(direct)) != nil {
-            return direct
+        if let direct = row["source_id"] as? String,
+           let canonical = try? NyoraSyncIdentity.sourceID(direct) {
+            return canonical
         }
         guard let raw = row["source_ref"] as? String,
               let data = raw.data(using: .utf8),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let value = object["name"] as? String,
-              (try? NyoraSyncIdentity.sourceID(value)) != nil else { return nil }
-        return value
+              let canonical = try? NyoraSyncIdentity.sourceID(value) else { return nil }
+        return canonical
     }
 
     private nonisolated static func mangaLocation(
@@ -286,7 +331,81 @@ final class NyoraSyncClient: ObservableObject {
 
     /// Installed canonical sources available for resolving pulled rows.
     private func installedSourceIDs() -> Set<String> {
-        Set(SourceManager.shared.sources.map(\.id).filter { $0.hasPrefix("data:") })
+        Set(SourceManager.shared.sources.compactMap { try? NyoraSyncIdentity.sourceID($0.id) })
+    }
+
+    private nonisolated static func resolveBookmarkIDs(
+        localIDs: [String],
+        in context: NSManagedObjectContext
+    ) -> [String: String] {
+        let request = NSFetchRequest<NSManagedObject>(entityName: "NyoraBackupIdentity")
+        request.predicate = NSPredicate(format: "kind == %@", "bookmark")
+        let existing = (try? context.fetch(request)) ?? []
+        var byLocal: [String: String] = [:]
+        for object in existing {
+            guard let local = object.value(forKey: "localID") as? String,
+                  let portable = object.value(forKey: "portableID") as? String,
+                  (try? NyoraSyncPortableIdentity.bookmarkID(portable)) != nil else { continue }
+            byLocal[local] = byLocal[local] ?? portable.lowercased()
+        }
+        let durableByLocal = byLocal
+        var used = Set(existing.compactMap { $0.value(forKey: "portableID") as? String })
+        for localID in localIDs.sorted() where byLocal[localID] == nil {
+            var discriminator = 0
+            var portableID = NyoraBookmarkIdentity.stableIdentifier(localID)
+            while used.contains(portableID) {
+                discriminator += 1
+                portableID = NyoraBookmarkIdentity.stableIdentifier(localID, discriminator: discriminator)
+            }
+            let object = NSEntityDescription.insertNewObject(forEntityName: "NyoraBackupIdentity", into: context)
+            object.setValue("bookmark", forKey: "kind")
+            object.setValue(localID, forKey: "localID")
+            object.setValue(portableID, forKey: "portableID")
+            byLocal[localID] = portableID
+            used.insert(portableID)
+        }
+        do {
+            try context.save()
+            return byLocal
+        } catch {
+            context.rollback()
+            return durableByLocal
+        }
+    }
+
+    private nonisolated static func persistBookmarkBindings(
+        _ bindings: [String: String],
+        in context: NSManagedObjectContext
+    ) -> Bool {
+        let request = NSFetchRequest<NSManagedObject>(entityName: "NyoraBackupIdentity")
+        request.predicate = NSPredicate(format: "kind == %@", "bookmark")
+        let existing = (try? context.fetch(request)) ?? []
+        var byLocal: [String: NSManagedObject] = [:]
+        var portableOwners: [String: String] = [:]
+        for object in existing {
+            if let local = object.value(forKey: "localID") as? String {
+                byLocal[local] = byLocal[local] ?? object
+            }
+            guard let portable = object.value(forKey: "portableID") as? String,
+                  let local = object.value(forKey: "localID") as? String else { continue }
+            portableOwners[portable] = portableOwners[portable] ?? local
+        }
+        for (portableID, localID) in bindings where portableOwners[portableID].map({ $0 == localID }) ?? true {
+            if byLocal[localID] != nil { continue }
+            let object = byLocal[localID]
+                ?? NSEntityDescription.insertNewObject(forEntityName: "NyoraBackupIdentity", into: context)
+            object.setValue("bookmark", forKey: "kind")
+            object.setValue(localID, forKey: "localID")
+            object.setValue(portableID, forKey: "portableID")
+            byLocal[localID] = object
+        }
+        do {
+            try context.save()
+            return true
+        } catch {
+            context.rollback()
+            return false
+        }
     }
 
     /// Build a `nyora_manga` metadata row (android/web schema) from a local MangaObject, so history
@@ -560,9 +679,15 @@ final class NyoraSyncClient: ObservableObject {
                 var manga: [[String: Any]] = []
                 var seenManga = Set<String>()
                 for h in CoreDataManager.shared.getHistory(context: context) {
-                    guard h.sourceId.hasPrefix("data:"), !h.mangaId.isEmpty, !h.chapterId.isEmpty else { continue }
+                    guard (try? NyoraSyncIdentity.sourceID(h.sourceId)) != nil,
+                          !h.mangaId.isEmpty, !h.chapterId.isEmpty else { continue }
                     let mid = Self.mangaId(sourceId: h.sourceId, mangaKey: h.mangaId)
-                    guard !mid.isEmpty else { continue }
+                    let chapterID = Self.chapterId(
+                        sourceId: h.sourceId,
+                        mangaKey: h.mangaId,
+                        chapterKey: h.chapterId
+                    )
+                    guard !mid.isEmpty, !chapterID.isEmpty else { continue }
                     let total = Int(h.total)
                     let page = max(Int(h.progress), 0)
                     let percent: Double = h.completed
@@ -571,7 +696,7 @@ final class NyoraSyncClient: ObservableObject {
                     history.append([
                         "manga_id": mid,
                         "source_id": Self.sourceRefName(for: h.sourceId),
-                        "chapter_id": h.chapterId,
+                        "chapter_id": chapterID,
                         "chapter_title": h.chapter?.title ?? "",
                         "page": page,
                         "scroll": h.scrollPosition?.doubleValue ?? 0.0,
@@ -612,7 +737,7 @@ final class NyoraSyncClient: ObservableObject {
             for row in rows {
                 guard
                     let mid = row["manga_id"] as? String, !mid.isEmpty,
-                    let chapterId = row["chapter_id"] as? String, !chapterId.isEmpty
+                    let wireChapterID = row["chapter_id"] as? String, !wireChapterID.isEmpty
                 else { continue }
                 guard let location = Self.mangaLocation(
                     id: mid,
@@ -621,6 +746,16 @@ final class NyoraSyncClient: ObservableObject {
                 ) else { continue }
                 let sourceId = location.sourceID
                 let key = location.contentKey
+                let chapterCandidates = CoreDataManager.shared.getChapters(
+                    sourceId: sourceId,
+                    mangaId: key,
+                    context: context
+                )
+                guard let chapterId = Self.nativeChapterKey(
+                    wireID: wireChapterID,
+                    mangaID: mid,
+                    chapters: chapterCandidates
+                ) else { continue }
 
                 let deleted = (row["deleted_at"] as? String).map { !$0.isEmpty } ?? false
                 let existing = CoreDataManager.shared.getHistory(
@@ -678,29 +813,43 @@ final class NyoraSyncClient: ObservableObject {
 
     // MARK: - Category push / pull
 
-    /// Pushes user categories (`CategoryObject`, excluding library filter groups) to
-    /// `nyora_category`. iOS keys categories by title, so the canonical `id` == `title`.
+    /// Pushes user categories using the same durable UUID identity as portable backup.
     @discardableResult
     func pushCategories() async throws -> Int {
         let now = Self.iso.string(from: Date())
         let rows: [[String: Any]] = await CoreDataManager.shared.container.performBackgroundTask { context in
-            CoreDataManager.shared.getCategories(sorted: true, context: context)
+            let rows = CoreDataManager.shared.getCategories(sorted: true, context: context)
                 .filter { !$0.group }
-                .compactMap { cat in
+                .compactMap { cat -> [String: Any]? in
                     guard let title = cat.title, !title.isEmpty else { return nil }
+                    let id: String
+                    if let stored = cat.value(forKey: "nyoraPortableID") as? String,
+                       let canonical = try? NyoraSyncPortableIdentity.categoryID(stored) {
+                        id = canonical
+                    } else {
+                        id = UUID().uuidString.lowercased()
+                        cat.setValue(id, forKey: "nyoraPortableID")
+                    }
                     return [
-                        "id": title,
+                        "id": id,
                         "title": title,
                         "sort_key": Int(cat.sort),
                         "updated_at": now
                     ]
                 }
+            do {
+                try context.save()
+                return rows
+            } catch {
+                context.rollback()
+                return []
+            }
         }
         return try await upsert(table: "nyora_category", rows: rows)
     }
 
-    /// Pulls `nyora_category` rows, creating missing categories (by title) and applying
-    /// their sort order, and removing categories tombstoned via `deleted_at`.
+    /// Pulls UUID-keyed categories. Legacy title-keyed rows remain readable but are
+    /// immediately assigned a local portable UUID rather than propagated as canonical rows.
     @discardableResult
     func pullCategories() async throws -> Int {
         let rows = try await select(table: "nyora_category", since: nil)
@@ -709,21 +858,40 @@ final class NyoraSyncClient: ObservableObject {
         var changed = 0
         await CoreDataManager.shared.container.performBackgroundTask { context in
             for row in rows {
-                let id = (row["id"] as? String) ?? ""
-                let title = (row["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? id
+                let rawID = (row["id"] as? String) ?? ""
+                let canonicalID = try? NyoraSyncPortableIdentity.categoryID(rawID)
+                let title = (row["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? rawID
                 guard !title.isEmpty else { continue }
+
+                let request = CategoryObject.fetchRequest()
+                if let canonicalID {
+                    request.predicate = NyoraCoreDataVisibility.combining(
+                        NSPredicate(format: "nyoraPortableID == %@", canonicalID)
+                    )
+                } else {
+                    request.predicate = NyoraCoreDataVisibility.combining(
+                        NSPredicate(format: "title == %@", title)
+                    )
+                }
+                request.fetchLimit = 1
+                let existing = (try? context.fetch(request))?.first
 
                 let deleted = (row["deleted_at"] as? String).map { !$0.isEmpty } ?? false
                 if deleted {
-                    if CoreDataManager.shared.hasCategory(title: title, context: context) {
-                        CoreDataManager.shared.removeCategory(title: title, context: context)
+                    if let existing {
+                        context.delete(existing)
                         changed += 1
                     }
                     continue
                 }
 
-                let object = CoreDataManager.shared.getCategory(title: title, context: context)
-                    ?? CoreDataManager.shared.createCategory(title: title, context: context)
+                let object = existing ?? CoreDataManager.shared.createCategory(title: title, context: context)
+                if let canonicalID {
+                    object.setValue(canonicalID, forKey: "nyoraPortableID")
+                } else if object.value(forKey: "nyoraPortableID") == nil {
+                    object.setValue(UUID().uuidString.lowercased(), forKey: "nyoraPortableID")
+                }
+                object.title = title
                 if let sortKey = row["sort_key"] as? Int {
                     object.sort = Int16(sortKey)
                 }
@@ -739,8 +907,7 @@ final class NyoraSyncClient: ObservableObject {
 
     // MARK: - Manga↔category links push / pull
 
-    /// Pushes library manga → category assignments to `nyora_manga_category`
-    /// (`category_id` == category title, matching `pushCategories`).
+    /// Pushes library manga → category assignments using category portable UUIDs.
     @discardableResult
     func pushMangaCategories() async throws -> Int {
         let now = Self.iso.string(from: Date())
@@ -752,10 +919,11 @@ final class NyoraSyncClient: ObservableObject {
                 guard !mid.isEmpty else { continue }
                 let categories = (entry.categories?.allObjects as? [CategoryObject]) ?? []
                 for cat in categories where !cat.group {
-                    guard let title = cat.title, !title.isEmpty else { continue }
+                    guard let rawID = cat.value(forKey: "nyoraPortableID") as? String,
+                          let categoryID = try? NyoraSyncPortableIdentity.categoryID(rawID) else { continue }
                     rows.append([
                         "manga_id": mid,
-                        "category_id": title,
+                        "category_id": categoryID,
                         "updated_at": now
                     ])
                 }
@@ -784,7 +952,7 @@ final class NyoraSyncClient: ObservableObject {
             for row in rows {
                 guard
                     let mid = row["manga_id"] as? String, !mid.isEmpty,
-                    let title = row["category_id"] as? String, !title.isEmpty
+                    let rawCategoryID = row["category_id"] as? String, !rawCategoryID.isEmpty
                 else { continue }
                 guard let location = Self.mangaLocation(id: mid, row: mangaById[mid], installedSources: installedSources) else { continue }
                 let sourceId = location.sourceID
@@ -795,17 +963,28 @@ final class NyoraSyncClient: ObservableObject {
                     context: context
                 ) else { continue }
 
+                let categoryRequest = CategoryObject.fetchRequest()
+                if let categoryID = try? NyoraSyncPortableIdentity.categoryID(rawCategoryID) {
+                    categoryRequest.predicate = NyoraCoreDataVisibility.combining(
+                        NSPredicate(format: "nyoraPortableID == %@", categoryID)
+                    )
+                } else {
+                    categoryRequest.predicate = NyoraCoreDataVisibility.combining(
+                        NSPredicate(format: "title == %@", rawCategoryID)
+                    )
+                }
+                categoryRequest.fetchLimit = 1
+                let existingCategory = (try? context.fetch(categoryRequest))?.first
                 let deleted = (row["deleted_at"] as? String).map { !$0.isEmpty } ?? false
                 if deleted {
-                    if let cat = CoreDataManager.shared.getCategory(title: title, context: context) {
+                    if let cat = existingCategory {
                         libraryObject.removeFromCategories(cat)
                         changed += 1
                     }
                     continue
                 }
 
-                let cat = CoreDataManager.shared.getCategory(title: title, context: context)
-                    ?? CoreDataManager.shared.createCategory(title: title, context: context)
+                guard let cat = existingCategory else { continue }
                 libraryObject.addToCategories(cat)
                 changed += 1
             }
@@ -940,17 +1119,26 @@ final class NyoraSyncClient: ObservableObject {
         let now = Self.iso.string(from: Date())
         let bookmarks = NyoraBookmarkStore.shared.bookmarks
         guard !bookmarks.isEmpty else { return 0 }
+        let bookmarkIDs = await CoreDataManager.shared.container.performBackgroundTask { context in
+            Self.resolveBookmarkIDs(localIDs: bookmarks.map(\.id), in: context)
+        }
 
         var bookmarkRows: [[String: Any]] = []
         var mangaRows: [[String: Any]] = []
         var seenManga = Set<String>()
         for bm in bookmarks {
             let mid = Self.mangaId(sourceId: bm.sourceId, mangaKey: bm.mangaId)
-            guard !mid.isEmpty else { continue }
+            let chapterID = Self.chapterId(
+                sourceId: bm.sourceId,
+                mangaKey: bm.mangaId,
+                chapterKey: bm.chapterId
+            )
+            guard !mid.isEmpty, !chapterID.isEmpty,
+                  let bookmarkID = bookmarkIDs[bm.id] else { continue }
             bookmarkRows.append([
-                "id": "\(mid):\(bm.chapterId):\(bm.page)",
+                "id": bookmarkID,
                 "manga_id": mid,
-                "chapter_id": bm.chapterId,
+                "chapter_id": chapterID,
                 "chapter_title": bm.chapterTitle ?? "",
                 "page": bm.page,
                 "scroll": 0,
@@ -994,19 +1182,49 @@ final class NyoraSyncClient: ObservableObject {
         var mangaById: [String: [String: Any]] = [:]
         for row in mangaRows where row["id"] is String { mangaById[row["id"] as! String] = row }
         let installedSources = installedSourceIDs()
+        let chapterKeys = await CoreDataManager.shared.container.performBackgroundTask { context in
+            var result: [String: String] = [:]
+            for chapter in CoreDataManager.shared.getChapters(context: context) {
+                let mangaID = Self.mangaId(sourceId: chapter.sourceId, mangaKey: chapter.mangaId)
+                let chapterID = Self.chapterId(
+                    sourceId: chapter.sourceId,
+                    mangaKey: chapter.mangaId,
+                    chapterKey: chapter.id
+                )
+                guard !mangaID.isEmpty, !chapterID.isEmpty else { continue }
+                result["\(mangaID)\0\(chapterID)"] = chapter.id
+            }
+            return result
+        }
 
         var merged: [NyoraBookmark] = []
         var deletedIds = Set<String>()
+        var bookmarkBindings: [String: String] = [:]
         for row in rows {
             guard
                 let mid = row["manga_id"] as? String, !mid.isEmpty,
-                let chapterId = row["chapter_id"] as? String, !chapterId.isEmpty,
+                let wireChapterID = row["chapter_id"] as? String, !wireChapterID.isEmpty,
                 let page = (row["page"] as? NSNumber)?.intValue
             else { continue }
             guard let location = Self.mangaLocation(id: mid, row: mangaById[mid], installedSources: installedSources) else { continue }
             let sourceId = location.sourceID
             let key = location.contentKey
+            let chapterId: String
+            if NyoraBackupIdentity.isCanonicalEntityID(wireChapterID) {
+                guard let native = chapterKeys["\(mid)\0\(wireChapterID)"] else { continue }
+                chapterId = native
+            } else {
+                chapterId = wireChapterID
+            }
             let localId = "\(sourceId)\u{1}\(key)\u{1}\(chapterId)\u{1}\(page)"
+            let portableID: String
+            if let rawID = row["id"] as? String,
+               let canonical = try? NyoraSyncPortableIdentity.bookmarkID(rawID) {
+                portableID = canonical
+            } else {
+                portableID = NyoraBookmarkIdentity.stableIdentifier(localId)
+            }
+            bookmarkBindings[portableID] = localId
 
             if (row["deleted_at"] as? String).map({ !$0.isEmpty }) ?? false {
                 deletedIds.insert(localId)
@@ -1027,6 +1245,11 @@ final class NyoraSyncClient: ObservableObject {
                 createdAt: created
             ))
         }
+        let durableBookmarkBindings = bookmarkBindings
+        let persistedBindings = await CoreDataManager.shared.container.performBackgroundTask { context in
+            Self.persistBookmarkBindings(durableBookmarkBindings, in: context)
+        }
+        guard persistedBindings else { return 0 }
         NyoraBookmarkStore.shared.mergeIn(merged)
         NyoraBookmarkStore.shared.removeIDs(deletedIds)
         return merged.count

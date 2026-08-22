@@ -229,6 +229,7 @@ extension LibraryViewModel {
             } else {
                 request.predicate = NSPredicate(format: "manga != nil")
             }
+            request.predicate = NyoraCoreDataVisibility.combining(request.predicate)
             if sortMethod != .unreadChapters {
                 request.sortDescriptors = [
                     NSSortDescriptor(

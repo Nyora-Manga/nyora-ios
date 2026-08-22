@@ -23,7 +23,9 @@ final class NyoraNoopPortableStateSink: NyoraBackupPortableStateSink, @unchecked
 }
 
 enum NyoraCoreDataVisibility {
-    static let visiblePredicate = NSPredicate(format: "nyoraBackupExcluded == NO")
+    static let visiblePredicate = NSPredicate(
+        format: "nyoraBackupExcluded == NO AND nyoraDeletedAt == nil"
+    )
 
     static func combining(_ predicate: NSPredicate?) -> NSPredicate {
         guard let predicate else { return visiblePredicate }
@@ -32,6 +34,30 @@ enum NyoraCoreDataVisibility {
 }
 
 enum NyoraLegacySourceMigration {
+    @discardableResult
+    static func runIfAuthoritative(
+        container: NSPersistentContainer,
+        aliases: [String: String],
+        sourceConfigurations: [String: Data] = [:],
+        catalogueIsAuthoritative: Bool,
+        catalogueEntryCount: Int,
+        alreadyCompleted: Bool,
+        save: @escaping NyoraCoreDataBackupRepository.Save = { try $0.save() },
+        markCompleted: @escaping @Sendable () -> Void
+    ) async throws -> Bool {
+        guard catalogueIsAuthoritative, catalogueEntryCount > 0, !alreadyCompleted else {
+            return false
+        }
+        try await run(
+            container: container,
+            aliases: aliases,
+            sourceConfigurations: sourceConfigurations,
+            save: save,
+            afterCommit: markCompleted
+        )
+        return true
+    }
+
     static func run(
         container: NSPersistentContainer,
         aliases: [String: String],
@@ -455,13 +481,12 @@ struct NyoraCoreDataBackupRepository {
                 if entity == "Category", (object.value(forKey: "group") as? NSNumber)?.boolValue == true { continue }
                 if entity == "LibraryManga",
                    let manga = object.value(forKey: "manga") as? NSManagedObject,
-                   ((manga.value(forKey: "sourceId") as? String)?.hasPrefix("data:") != true) {
+                   !isPortableSourceID(manga.value(forKey: "sourceId") as? String) {
                     continue
                 }
                 if entity != "Category", entity != "LibraryManga" {
                     let sourceKey = object.entity.attributesByName["sourceId"] == nil ? "id" : "sourceId"
-                    guard let sourceID = object.value(forKey: sourceKey) as? String,
-                          sourceID.hasPrefix("data:") else { continue }
+                    guard isPortableSourceID(object.value(forKey: sourceKey) as? String) else { continue }
                 }
                 if object.entity.attributesByName["nyoraUpdatedAt"] != nil,
                    object.value(forKey: "nyoraUpdatedAt") == nil {
@@ -479,7 +504,12 @@ struct NyoraCoreDataBackupRepository {
         _ state: NyoraPortableApplicationState,
         in context: NSManagedObjectContext
     ) throws {
-        for row in state.sources where row.id.hasPrefix("data:") {
+        try replacePortableRows(
+            entity: "NyoraPortableSourceState",
+            ids: Set(state.sources.map(\.id)),
+            in: context
+        )
+        for row in state.sources where isPortableSourceID(row.id) {
             let object = try object(entity: "NyoraPortableSourceState", key: "id", value: row.id, in: context)
             let previousPreferences = (object.value(forKey: "preferencesBytes") as? Data)
                 .flatMap { try? JSONDecoder().decode([String: NyoraJSONValue].self, from: $0) }
@@ -532,6 +562,11 @@ struct NyoraCoreDataBackupRepository {
             guard let id = object.value(forKey: key) as? String else { continue }
             if !ids.contains(id) { context.delete(object) }
         }
+    }
+
+    private func isPortableSourceID(_ sourceID: String?) -> Bool {
+        guard let sourceID else { return false }
+        return (try? NyoraBackupIdentity.requireRemoteSourceID(sourceID)) != nil
     }
 
     private func object(

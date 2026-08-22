@@ -269,7 +269,7 @@ struct NyoraCoreDataProjector {
     }
 
     private func isPortableSource(_ sourceID: String) -> Bool {
-        sourceID.hasPrefix("data:")
+        (try? NyoraBackupIdentity.requireRemoteSourceID(sourceID)) != nil
     }
 
     private func compoundKey(_ sourceID: String, _ contentKey: String) -> String {

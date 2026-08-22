@@ -32,12 +32,28 @@ struct NyoraBackupIdentityTests {
     @Test("Active sync uses canonical data source and SHA manga identity")
     func syncIdentity() throws {
         #expect(try NyoraSyncIdentity.sourceID("data:mangadex") == "data:mangadex")
+        #expect(try NyoraSyncIdentity.sourceID("data:MangaDex") == "data:mangadex")
         #expect(throws: NyoraSyncIdentity.Error.self) {
             try NyoraSyncIdentity.sourceID("parser:MANGADEX")
         }
         #expect(
             try NyoraSyncIdentity.mangaID(sourceID: "data:mangadex", contentKey: "/manga")
                 == NyoraBackupIdentity.mangaID(sourceID: "data:mangadex", contentKey: "/manga")
+        )
+    }
+
+    @Test("Cloud sync uses backup-compatible category, history, and bookmark identities")
+    func portableSyncIdentities() throws {
+        let category = "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA"
+        let bookmark = "BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB"
+        #expect(try NyoraSyncPortableIdentity.categoryID(category) == category.lowercased())
+        #expect(try NyoraSyncPortableIdentity.bookmarkID(bookmark) == bookmark.lowercased())
+        #expect(
+            try NyoraSyncPortableIdentity.historyID(mangaID: String(repeating: "a", count: 64), chapterID: String(repeating: "b", count: 64))
+                == NyoraBackupIdentity.historyID(
+                    mangaID: String(repeating: "a", count: 64),
+                    chapterID: String(repeating: "b", count: 64)
+                )
         )
     }
 }

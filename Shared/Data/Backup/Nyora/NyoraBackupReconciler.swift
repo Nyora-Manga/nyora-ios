@@ -15,9 +15,8 @@ enum NyoraBackupReconciler {
         result.sources = try overlay(
             durable.sources, live.sources, baseline.sources,
             id: \.id, updatedAt: \.updatedAt, deletedAt: \.deletedAt,
-            merge: { saved, live, clock in
+            merge: { _, live, clock in
                 var row = live
-                row.preferences = saved?.preferences ?? live.preferences
                 row.updatedAt = clock
                 return row
             },
