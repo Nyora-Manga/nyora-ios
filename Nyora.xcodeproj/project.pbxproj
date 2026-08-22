@@ -7,6 +7,9 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		A60100000000000000000001 /* NyoraBackupModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = A60100000000000000000011 /* NyoraBackupModels.swift */; };
+		A60100000000000000000002 /* NyoraBackupIdentity.swift in Sources */ = {isa = PBXBuildFile; fileRef = A60100000000000000000012 /* NyoraBackupIdentity.swift */; };
+		A60100000000000000000003 /* NyoraBackupCodec.swift in Sources */ = {isa = PBXBuildFile; fileRef = A60100000000000000000013 /* NyoraBackupCodec.swift */; };
 		1C87E4E79A5247B3A46BE9C8 /* MihonExportSnapshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA998C77E6BC4B4EA72F9866 /* MihonExportSnapshot.swift */; };
 		463FCEBD9D4F477085F611C5 /* ActivityViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = D4D326D0A6D245EBA27A673F /* ActivityViewController.swift */; };
 		93EBC7697D85404DA1350010 /* MihonBackupCodec.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D4585FE057D46A982FB49D4 /* MihonBackupCodec.swift */; };
@@ -718,6 +721,9 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		A60100000000000000000011 /* NyoraBackupModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NyoraBackupModels.swift; sourceTree = "<group>"; };
+		A60100000000000000000012 /* NyoraBackupIdentity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NyoraBackupIdentity.swift; sourceTree = "<group>"; };
+		A60100000000000000000013 /* NyoraBackupCodec.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NyoraBackupCodec.swift; sourceTree = "<group>"; };
 		AA998C77E6BC4B4EA72F9866 /* MihonExportSnapshot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MihonExportSnapshot.swift; sourceTree = "<group>"; };
 		D4D326D0A6D245EBA27A673F /* ActivityViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ActivityViewController.swift; sourceTree = "<group>"; };
 		1D4585FE057D46A982FB49D4 /* MihonBackupCodec.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MihonBackupCodec.swift; sourceTree = "<group>"; };
@@ -1316,6 +1322,16 @@
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
+		A60100000000000000000021 /* Nyora */ = {
+			isa = PBXGroup;
+			children = (
+				A60100000000000000000011 /* NyoraBackupModels.swift */,
+				A60100000000000000000012 /* NyoraBackupIdentity.swift */,
+				A60100000000000000000013 /* NyoraBackupCodec.swift */,
+			);
+			path = Nyora;
+			sourceTree = "<group>";
+		};
 		80103F175EF842DBB5915AB7 /* Mihon */ = {
 			isa = PBXGroup;
 			children = (
@@ -2245,6 +2261,7 @@
 		FB72500D27CAAC3B0037F1C9 /* Backup */ = {
 			isa = PBXGroup;
 			children = (
+				A60100000000000000000021 /* Nyora */,
 				FB72501127CAAC860037F1C9 /* Models */,
 				FB72500E27CAAC6F0037F1C9 /* BackupManager.swift */,
 				C8ECD8F51A4842648F3836E4 /* Mihon */,
@@ -2875,6 +2892,9 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A60100000000000000000001 /* NyoraBackupModels.swift in Sources */,
+				A60100000000000000000002 /* NyoraBackupIdentity.swift in Sources */,
+				A60100000000000000000003 /* NyoraBackupCodec.swift in Sources */,
 				FB4B0AEE285D2EE30066A13B /* MyAnimeListModels.swift in Sources */,
 				FB8E48D52DBFCEFB002A3621 /* SourceHomeContentView.swift in Sources */,
 				FBF9259D2F4DFB810049CB43 /* MangaBakaModels.swift in Sources */,
