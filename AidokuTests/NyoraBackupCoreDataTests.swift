@@ -280,6 +280,54 @@ struct NyoraBackupCoreDataTests {
         #expect(state.sources.single?.preferences == ["language": .string("ja")])
     }
 
+    @Test("Authoritative catalogue schema registers only safe live source preferences")
+    func catalogueRegistersLivePreferenceSchema() throws {
+        let entry = try JSONDecoder().decode(NyoraCatalogEntry.self, from: Data(#"""
+        {
+          "id": "MANGADEX",
+          "name": "MangaDex",
+          "lang": "en",
+          "portablePreferenceKeys": [
+            "readerAppearance", "credentials", "bearer", "jwt", "privateKey", "accessKey", "csrf"
+          ]
+        }
+        """#.utf8))
+        let legacyEntry = try JSONDecoder().decode(NyoraCatalogEntry.self, from: Data(#"""
+        { "id": "batoto", "name": "Bato", "lang": "en" }
+        """#.utf8))
+        let registryStore = NyoraPortableSourcePreferenceRegistryStore()
+        SourceManager.replacePortablePreferenceSchemas(
+            from: [entry, legacyEntry],
+            in: registryStore
+        )
+
+        let suite = "NyoraBackupCoreDataTests.\(#function).\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(["theme": "sepia"], forKey: "data:mangadex.readerAppearance")
+        defaults.set("device-secret", forKey: "data:mangadex.credentials")
+        let sink = NyoraApplicationPortableStateSink(
+            defaults: defaults,
+            preferenceRegistryStore: registryStore
+        )
+
+        var state = sink.snapshot(observedAt: timestamp)
+        #expect(entry.portablePreferenceKeys == ["readerAppearance"])
+        #expect(legacyEntry.portablePreferenceKeys.isEmpty)
+        #expect(state.sources.single?.preferences == [
+            "readerAppearance": .object(["theme": .string("sepia")]),
+        ])
+
+        defaults.removeObject(forKey: "data:mangadex.readerAppearance")
+        defaults.removeObject(forKey: "data:mangadex.credentials")
+        state.sources[0].preferences["credentials"] = .string("archive-secret")
+        sink.publish(state)
+        #expect(
+            defaults.dictionary(forKey: "data:mangadex.readerAppearance")?["theme"] as? String == "sepia"
+        )
+        #expect(defaults.object(forKey: "data:mangadex.credentials") == nil)
+    }
+
     @Test("Unknown archive source preferences remain durable without becoming device defaults")
     func unknownArchivePreferenceRemainsDurable() async throws {
         let harness = try await Harness()

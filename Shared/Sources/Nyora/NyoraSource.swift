@@ -423,10 +423,13 @@ actor NyoraCatalogueStore {
         .appendingPathComponent("Nyora", isDirectory: true)
         .appendingPathComponent("catalogue.json")
     private let refreshedKey = "Nyora.catalogueRefreshedAt"
+    private var portablePreferenceKeysBySource: [String: [String]] = [:]
 
     func activate(forceRefresh: Bool = false) async {
         if let cached = try? String(contentsOf: cacheURL, encoding: .utf8) {
-            _ = try? await helper.replaceCatalogue(json: cached)
+            if let entries = try? await helper.replaceCatalogue(json: cached) {
+                registerPortablePreferenceSchemas(json: cached, entries: entries)
+            }
         }
         let last = UserDefaults.standard.object(forKey: refreshedKey) as? Date ?? .distantPast
         guard forceRefresh || Date().timeIntervalSince(last) >= 24 * 60 * 60 else { return }
@@ -461,9 +464,53 @@ actor NyoraCatalogueStore {
             }
             throw error
         }
+        let enrichedEntries = registerPortablePreferenceSchemas(json: json, entries: entries)
         UserDefaults.standard.set(raw, forKey: Self.urlKey)
         UserDefaults.standard.set(Date(), forKey: refreshedKey)
-        return entries
+        return enrichedEntries
+    }
+
+    func applyingPortablePreferenceSchemas(to entries: [NyoraCatalogEntry]) -> [NyoraCatalogEntry] {
+        entries.map { entry in
+            NyoraCatalogEntry(
+                id: entry.id,
+                name: entry.name,
+                lang: entry.lang,
+                isNsfw: entry.isNsfw,
+                contentType: entry.contentType,
+                domain: entry.domain,
+                portablePreferenceKeys: portablePreferenceKeysBySource[entry.id] ?? entry.portablePreferenceKeys
+            )
+        }
+    }
+
+    @discardableResult
+    private func registerPortablePreferenceSchemas(
+        json: String,
+        entries: [NyoraCatalogEntry]
+    ) -> [NyoraCatalogEntry] {
+        if let data = json.data(using: .utf8),
+           let document = try? JSONDecoder().decode(NyoraCatalogueSchemaDocument.self, from: data) {
+            portablePreferenceKeysBySource = Dictionary(
+                document.sources.map { ($0.id, $0.portablePreferenceKeys) },
+                uniquingKeysWith: { _, latest in latest }
+            )
+        } else {
+            portablePreferenceKeysBySource = [:]
+        }
+        let enriched = entries.map { entry in
+            NyoraCatalogEntry(
+                id: entry.id,
+                name: entry.name,
+                lang: entry.lang,
+                isNsfw: entry.isNsfw,
+                contentType: entry.contentType,
+                domain: entry.domain,
+                portablePreferenceKeys: portablePreferenceKeysBySource[entry.id] ?? entry.portablePreferenceKeys
+            )
+        }
+        SourceManager.replacePortablePreferenceSchemas(from: enriched)
+        return enriched
     }
 
     private func download(from url: URL) async throws -> Data {
@@ -491,6 +538,10 @@ actor NyoraCatalogueStore {
     }
 }
 
+private struct NyoraCatalogueSchemaDocument: Decodable {
+    let sources: [NyoraCatalogEntry]
+}
+
 private final class NyoraCatalogueRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     func urlSession(
         _ session: URLSession,
@@ -513,8 +564,10 @@ enum NyoraCatalog {
 
     static func resolveAll() async -> Resolution {
         do {
-            let entries = try await NyoraHelper().catalog()
+            let rawEntries = try await NyoraHelper().catalog()
+            let entries = await NyoraCatalogueStore.shared.applyingPortablePreferenceSchemas(to: rawEntries)
             guard !entries.isEmpty else { return .unavailable }
+            SourceManager.replacePortablePreferenceSchemas(from: entries)
             return .authoritative(entries)
         } catch {
             return .unavailable
@@ -603,9 +656,11 @@ struct NyoraCatalogEntry: Decodable, Sendable, Identifiable, Hashable {
     let contentType: String?
     /// The source's live site domain (override applied) — drives its favicon in the Add-Source list.
     let domain: String?
+    /// Source-schema-declared keys eligible for portable UserDefaults projection.
+    let portablePreferenceKeys: [String]
 
     enum CodingKeys: String, CodingKey {
-        case id, name, lang, isNsfw, contentType, domain
+        case id, name, lang, isNsfw, contentType, domain, portablePreferenceKeys
     }
 
     init(from decoder: Decoder) throws {
@@ -616,16 +671,28 @@ struct NyoraCatalogEntry: Decodable, Sendable, Identifiable, Hashable {
         isNsfw = (try? c.decode(Bool.self, forKey: .isNsfw)) ?? false
         contentType = try? c.decode(String.self, forKey: .contentType)
         domain = try? c.decode(String.self, forKey: .domain)
+        portablePreferenceKeys = NyoraPortableSourcePreferenceRegistry.validatedKeys(
+            (try? c.decode([String].self, forKey: .portablePreferenceKeys)) ?? []
+        )
     }
 
     /// Memberwise init retained for constructing entries in code (e.g. seeding).
-    init(id: String, name: String, lang: String, isNsfw: Bool = false, contentType: String? = nil, domain: String? = nil) {
+    init(
+        id: String,
+        name: String,
+        lang: String,
+        isNsfw: Bool = false,
+        contentType: String? = nil,
+        domain: String? = nil,
+        portablePreferenceKeys: [String] = []
+    ) {
         self.id = NyoraSourceIdentity.canonicalDataId(id)
         self.name = name
         self.lang = lang
         self.isNsfw = isNsfw
         self.contentType = contentType
         self.domain = domain
+        self.portablePreferenceKeys = NyoraPortableSourcePreferenceRegistry.validatedKeys(portablePreferenceKeys)
     }
 }
 

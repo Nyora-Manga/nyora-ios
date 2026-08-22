@@ -186,8 +186,24 @@ struct NyoraPortableSourcePreferenceRegistry: Sendable {
     func registering<S: Sequence>(_ keys: S, for sourceID: String) -> Self where S.Element == String {
         guard (try? NyoraBackupIdentity.requireRemoteSourceID(sourceID)) != nil else { return self }
         var copy = self
-        copy.sourceKeys[sourceID, default: []].formUnion(keys.filter { !Self.isSensitive($0) })
+        copy.sourceKeys[sourceID, default: []].formUnion(Self.validatedKeys(keys))
         return copy
+    }
+
+    func replacing<S: Sequence>(_ keys: S, for sourceID: String) -> Self where S.Element == String {
+        guard (try? NyoraBackupIdentity.requireRemoteSourceID(sourceID)) != nil else { return self }
+        var copy = self
+        let validated = Set(Self.validatedKeys(keys))
+        if validated.isEmpty {
+            copy.sourceKeys.removeValue(forKey: sourceID)
+        } else {
+            copy.sourceKeys[sourceID] = validated
+        }
+        return copy
+    }
+
+    static func validatedKeys<S: Sequence>(_ keys: S) -> [String] where S.Element == String {
+        Array(Set(keys.filter { !isSensitive($0) })).sorted()
     }
 
     func isPortable(_ key: String, for sourceID: String) -> Bool {
@@ -218,8 +234,44 @@ struct NyoraPortableSourcePreferenceRegistry: Sendable {
     }
 }
 
+final class NyoraPortableSourcePreferenceRegistryStore: @unchecked Sendable {
+    static let live = NyoraPortableSourcePreferenceRegistryStore()
+
+    private let lock = NSLock()
+    private var registry: NyoraPortableSourcePreferenceRegistry
+
+    init(registry: NyoraPortableSourcePreferenceRegistry = .standard) {
+        self.registry = registry
+    }
+
+    func snapshot() -> NyoraPortableSourcePreferenceRegistry {
+        lock.lock()
+        defer { lock.unlock() }
+        return registry
+    }
+
+    func replaceAuthoritativeSchemas(_ schemas: [String: [String]]) {
+        var replacement = NyoraPortableSourcePreferenceRegistry.standard
+        for sourceID in schemas.keys.sorted() {
+            replacement = replacement.registering(schemas[sourceID] ?? [], for: sourceID)
+        }
+        lock.lock()
+        registry = replacement
+        lock.unlock()
+    }
+
+    func replaceSchema(_ keys: [String], for sourceID: String) {
+        lock.lock()
+        registry = registry.replacing(keys, for: sourceID)
+        lock.unlock()
+    }
+}
+
 final class NyoraApplicationPortableStateSink: NyoraBackupPortableStateSink, @unchecked Sendable {
-    static let shared = NyoraApplicationPortableStateSink(defaults: .standard)
+    static let shared = NyoraApplicationPortableStateSink(
+        defaults: .standard,
+        preferenceRegistryStore: .live
+    )
 
     private static let portablePreferences: [(portable: String, defaults: String)] = [
         ("browse.languages", "Browse.languages"),
@@ -227,17 +279,29 @@ final class NyoraApplicationPortableStateSink: NyoraBackupPortableStateSink, @un
         ("sources.disable-nsfw", "Sources.disableNsfw"),
     ]
     private let defaults: UserDefaults
-    private let preferenceRegistry: NyoraPortableSourcePreferenceRegistry
+    private let staticPreferenceRegistry: NyoraPortableSourcePreferenceRegistry
+    private let preferenceRegistryStore: NyoraPortableSourcePreferenceRegistryStore?
 
     init(
         defaults: UserDefaults,
         preferenceRegistry: NyoraPortableSourcePreferenceRegistry = .standard
     ) {
         self.defaults = defaults
-        self.preferenceRegistry = preferenceRegistry
+        staticPreferenceRegistry = preferenceRegistry
+        preferenceRegistryStore = nil
+    }
+
+    init(
+        defaults: UserDefaults,
+        preferenceRegistryStore: NyoraPortableSourcePreferenceRegistryStore
+    ) {
+        self.defaults = defaults
+        staticPreferenceRegistry = .standard
+        self.preferenceRegistryStore = preferenceRegistryStore
     }
 
     func snapshot(observedAt: String) -> NyoraPortableApplicationState {
+        let preferenceRegistry = preferenceRegistryStore?.snapshot() ?? staticPreferenceRegistry
         let dictionary = defaults.dictionaryRepresentation()
         let installed = Set(dictionary.compactMap { key, value -> String? in
             guard key.hasSuffix(".parserSource"), let sourceID = value as? String,
@@ -275,6 +339,7 @@ final class NyoraApplicationPortableStateSink: NyoraBackupPortableStateSink, @un
     }
 
     func publish(_ state: NyoraPortableApplicationState) {
+        let preferenceRegistry = preferenceRegistryStore?.snapshot() ?? staticPreferenceRegistry
         let dictionary = defaults.dictionaryRepresentation()
         let managedSourceIDs = Set(state.sources.map { NyoraSourceIdentity.canonicalDataId($0.id) })
         let registeredSourceIDs = Set(dictionary.compactMap { key, value -> String? in

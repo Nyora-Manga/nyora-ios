@@ -158,7 +158,12 @@ struct AddSourceView: View {
 
     private func install(_ entry: NyoraCatalogEntry) {
         Task {
-            await SourceManager.shared.addNyoraSource(id: entry.id, name: entry.name, lang: entry.lang)
+            await SourceManager.shared.addNyoraSource(
+                id: entry.id,
+                name: entry.name,
+                lang: entry.lang,
+                portablePreferenceKeys: entry.portablePreferenceKeys
+            )
             await MainActor.run {
                 _ = installedParserSources.insert(entry.id)
             }

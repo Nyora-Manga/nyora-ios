@@ -43,6 +43,14 @@ class SourceManager {
         "multi", "en", "ca", "de", "es", "fr", "id", "it", "pl", "pt-br", "vi", "tr", "ru", "ar", "zh", "zh-hans", "ja", "ko"
     ]
 
+    static func replacePortablePreferenceSchemas(
+        from entries: [NyoraCatalogEntry],
+        in store: NyoraPortableSourcePreferenceRegistryStore = .live
+    ) {
+        let schemas = Dictionary(entries.map { ($0.id, $0.portablePreferenceKeys) }, uniquingKeysWith: { _, latest in latest })
+        store.replaceAuthoritativeSchemas(schemas)
+    }
+
     /// Whether a catalogue source should be shown, given the user's `Browse.languages` /
     /// `Browse.contentRatings` selections and the global `Sources.disableNsfw` toggle.
     ///
@@ -152,7 +160,11 @@ class SourceManager {
 
         // Catalog unreachable — fall back to the built-in trio so the app still boots usable.
         for entry in Self.defaultNyoraSources {
-            await addNyoraSource(id: entry.id, name: entry.name, lang: entry.lang)
+            await addNyoraSource(
+                id: entry.id,
+                name: entry.name,
+                lang: entry.lang
+            )
         }
         UserDefaults.standard.set(true, forKey: "Nyora.defaultsInstalled")
     }
@@ -164,9 +176,14 @@ class SourceManager {
         id parserSource: String,
         name: String,
         lang: String,
+        portablePreferenceKeys: [String] = [],
         installOnServer: Bool = true
     ) async -> String {
         let parserSource = NyoraSourceIdentity.canonicalDataId(parserSource)
+        NyoraPortableSourcePreferenceRegistryStore.live.replaceSchema(
+            portablePreferenceKeys,
+            for: parserSource
+        )
         // already installed? (match by the bound parser source id)
         if let existing = sources.first(where: {
             UserDefaults.standard.string(forKey: "\($0.key).parserSource") == parserSource
@@ -278,6 +295,12 @@ class SourceManager {
     /// browse — so seeding a large set stays fast and offline.
     func replaceNyoraSources(with entries: [NyoraCatalogEntry]) async {
         let desired = Set(entries.map { $0.id })
+        for entry in entries {
+            NyoraPortableSourcePreferenceRegistryStore.live.replaceSchema(
+                entry.portablePreferenceKeys,
+                for: entry.id
+            )
+        }
 
         // Remove installed Nyora sources that aren't in the desired set.
         let installedNyora = sources.filter(isNyoraSource)
@@ -295,6 +318,7 @@ class SourceManager {
                 id: entry.id,
                 name: entry.name,
                 lang: entry.lang,
+                portablePreferenceKeys: entry.portablePreferenceKeys,
                 installOnServer: false
             )
         }
@@ -329,6 +353,7 @@ class SourceManager {
     }
 
     func reloadSources() async {
+        _ = await NyoraCatalog.resolveAll()
         // load installed sources
         sources = await getInstalledSources()
         sortSources()
