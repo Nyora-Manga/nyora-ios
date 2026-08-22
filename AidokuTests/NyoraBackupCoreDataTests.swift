@@ -193,7 +193,9 @@ struct NyoraBackupCoreDataTests {
         defaults.set("data:kept", forKey: "data:kept.parserSource")
         defaults.set("stale", forKey: "data:kept.language")
         defaults.set(["theme": "dark"], forKey: "data:kept.readerAppearance")
-        let sink = NyoraApplicationPortableStateSink(defaults: defaults)
+        let registry = NyoraPortableSourcePreferenceRegistry.standard
+            .registering(["readerAppearance"], for: "data:kept")
+        let sink = NyoraApplicationPortableStateSink(defaults: defaults, preferenceRegistry: registry)
 
         sink.publish(.init(sources: [
             .init(
@@ -207,6 +209,7 @@ struct NyoraBackupCoreDataTests {
                         "theme": .string("sepia"),
                         "columns": .number(2),
                     ]),
+                    "unknownArchiveKey": .string("must-not-apply"),
                 ],
                 updatedAt: timestamp
             ),
@@ -216,7 +219,8 @@ struct NyoraBackupCoreDataTests {
         #expect(defaults.string(forKey: "data:kept.language") == "ja")
         #expect(defaults.object(forKey: "data:old.parserSource") == nil)
         #expect(defaults.object(forKey: "data:old.language") == nil)
-        #expect(defaults.object(forKey: "data:old.customLayout") == nil)
+        #expect(defaults.string(forKey: "data:old.customLayout") == "compact")
+        #expect(defaults.object(forKey: "data:kept.unknownArchiveKey") == nil)
         #expect(defaults.string(forKey: "data:old.apiToken") == "secret")
         defaults.set("session", forKey: "data:old.cookies")
         defaults.set("password", forKey: "data:old.password")
@@ -238,8 +242,13 @@ struct NyoraBackupCoreDataTests {
         defer { defaults.removePersistentDomain(forName: suite) }
         defaults.set(["theme": "sepia", "columns": 2], forKey: "data:catalogue.readerAppearance")
         defaults.set("secret", forKey: "data:catalogue.with.dots.apiToken")
+        let registry = NyoraPortableSourcePreferenceRegistry.standard
+            .registering(["readerAppearance"], for: "data:catalogue")
 
-        let state = NyoraApplicationPortableStateSink(defaults: defaults).snapshot(observedAt: timestamp)
+        let state = NyoraApplicationPortableStateSink(
+            defaults: defaults,
+            preferenceRegistry: registry
+        ).snapshot(observedAt: timestamp)
 
         #expect(state.sources.single?.id == "data:catalogue")
         #expect(state.sources.single?.installed == false)
@@ -249,6 +258,49 @@ struct NyoraBackupCoreDataTests {
                 "columns": .number(2),
             ]),
         ])
+    }
+
+    @Test("Credential-shaped source preferences never export even if registration is attempted")
+    func sensitiveSourcePreferencesNeverExport() throws {
+        let suite = "NyoraBackupCoreDataTests.\(#function).\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let source = "data:catalogue"
+        let sensitive = ["bearer", "jwt", "privateKey", "accessKey", "csrf", "apiToken", "sessionId"]
+        defaults.set("ja", forKey: "\(source).language")
+        for key in sensitive { defaults.set("secret", forKey: "\(source).\(key)") }
+        let registry = NyoraPortableSourcePreferenceRegistry.standard
+            .registering(Set(sensitive), for: source)
+
+        let state = NyoraApplicationPortableStateSink(
+            defaults: defaults,
+            preferenceRegistry: registry
+        ).snapshot(observedAt: timestamp)
+
+        #expect(state.sources.single?.preferences == ["language": .string("ja")])
+    }
+
+    @Test("Unknown archive source preferences remain durable without becoming device defaults")
+    func unknownArchivePreferenceRemainsDurable() async throws {
+        let harness = try await Harness()
+        let unknown: NyoraJSONValue = .object(["future": .boolean(true)])
+        let incoming = try snapshot(sources: [
+            .init(
+                id: sourceID,
+                catalogueRevision: "r1",
+                preferences: ["futureReaderMode": unknown],
+                updatedAt: timestamp
+            ),
+        ])
+
+        _ = try await harness.repository.apply(
+            bytes: NyoraBackupCodec.encode(incoming),
+            mode: .merge,
+            observedAt: timestamp
+        )
+        let durable = try await harness.repository.durableState()
+
+        #expect(durable.baseline.sources.single?.preferences["futureReaderMode"] == unknown)
     }
 
     @Test("Hidden manga and chapters are revived without losing relationships")
@@ -1082,6 +1134,7 @@ private let mangaID = "c7d9397e9d48e2380df1d59b6bfa2d900d59a98950f3ff18201c7c81f
 private let chapterID = "075ff42ef10861573d75b04ef8cbec8fc3fbe8d71ce5381cf6d2ece334d29b32"
 
 private func snapshot(
+    sources: [NyoraBackupSource] = [.init(id: sourceID, catalogueRevision: "r1", updatedAt: timestamp)],
     categories: [NyoraBackupCategory] = [.init(id: categoryID, title: "Shelf", sortOrder: 0, updatedAt: timestamp)],
     bookmarks: [NyoraBackupBookmark] = [.init(id: bookmarkID, mangaID: mangaID, chapterID: chapterID, page: 1, updatedAt: timestamp)]
 ) throws -> NyoraBackupSnapshot {
@@ -1092,7 +1145,7 @@ private func snapshot(
         createdAt: timestamp,
         appVersion: "test",
         platform: "ios",
-        sources: [.init(id: sourceID, catalogueRevision: "r1", updatedAt: timestamp)],
+        sources: sources,
         categories: categories,
         manga: [.init(id: mangaID, sourceID: sourceID, contentKey: "/manga", title: "Manga", updatedAt: timestamp)],
         chapters: [.init(id: chapterID, mangaID: mangaID, chapterKey: "/chapter", name: "Chapter", updatedAt: timestamp)],

@@ -57,17 +57,28 @@ struct NyoraBackupIdentityTests {
         )
     }
 
-    @Test("Manga metadata reversibly maps canonical chapters without replacing the readable title")
-    func reversibleChapterMangaMetadata() throws {
-        let chapterID = String(repeating: "a", count: 64)
-        let metadata = NyoraSyncMangaMetadata.mergingChapterKeys(
-            [chapterID: "/chapter/native-key"],
-            into: ["otherClient": ["retained": true]]
+    @Test("Chapter sync transport remains reversible after a foreign full-row manga upsert")
+    func reversibleNativeChapterTransport() {
+        let foreignMangaRow: [String: Any] = [
+            "id": String(repeating: "a", count: 64),
+            "title": "Foreign client row",
+            "source_ref": "{\"name\":\"data:mangadex\"}",
+        ]
+
+        let fields = NyoraSyncChapterTransport.fields(
+            contentKey: "/chapter/native-key",
+            title: "Chapter 1"
         )
 
-        #expect(NyoraSyncMangaMetadata.chapterKey(chapterID: chapterID, metadata: metadata) == "/chapter/native-key")
-        #expect((metadata["otherClient"] as? [String: Bool])?["retained"] == true)
-        #expect(NyoraSyncMangaMetadata.chapterKey(chapterID: chapterID, metadata: "{}") == nil)
+        #expect(foreignMangaRow["metadata_json"] == nil)
+        #expect(fields["chapter_id"] as? String == "/chapter/native-key")
+        #expect(fields["chapter_title"] as? String == "Chapter 1")
+        #expect(fields["metadata_json"] == nil)
+        #expect(NyoraSyncChapterTransport.nativeContentKey(
+            wireID: "/chapter/native-key",
+            mangaID: String(repeating: "a", count: 64),
+            localChapterKeys: [:]
+        ) == "/chapter/native-key")
     }
 
     @Test("Legacy and canonical sync rows reconcile by logical identity and effective LWW time")
@@ -85,7 +96,7 @@ struct NyoraBackupIdentityTests {
 
     @Test("History aliases coalesce by resolved native chapter before tombstones mutate local state")
     func historyLogicalLWW() {
-        let chapterID = String(repeating: "b", count: 64)
+        let chapterID = "5f01261015c504cd608c011ca12ad1b01d5fcaaffa04cd200d5b83715aeca2eb"
         let rows: [[String: Any]] = [
             [
                 "manga_id": String(repeating: "a", count: 64),
@@ -102,12 +113,10 @@ struct NyoraBackupIdentityTests {
             ],
         ]
 
-        let newest = NyoraSyncRowReconciler.newestHistoryRows(rows) { _, wireChapterID in
-            wireChapterID == chapterID ? "/chapter/native" : wireChapterID
-        }
+        let newest = NyoraSyncRowReconciler.newestChapterRows(rows, pageScoped: false)
 
         #expect(newest.count == 1)
-        #expect(newest.first?["chapter_id"] as? String == chapterID)
+        #expect(newest.first?["chapter_id"] as? String == "/chapter/native")
         #expect(newest.first?["deleted_at"] as? String == "2026-01-03T00:00:00Z")
     }
 

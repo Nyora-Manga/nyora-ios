@@ -49,64 +49,24 @@ enum NyoraSyncPortableIdentity {
     }
 }
 
-private enum NyoraTransitionalChapterWire {
-    struct Metadata: Codable, Equatable, Sendable {
-        let contentKey: String
-        let title: String
+enum NyoraSyncChapterTransport {
+    static func fields(contentKey: String, title: String) -> [String: Any] {
+        ["chapter_id": contentKey, "chapter_title": title]
     }
 
-    private static let prefix = "nyora-chapter-v1:"
-
-    static func decode(_ value: String) -> Metadata? {
-        guard value.hasPrefix(prefix),
-              let data = Data(base64Encoded: String(value.dropFirst(prefix.count))) else { return nil }
-        return try? JSONDecoder().decode(Metadata.self, from: data)
-    }
-}
-
-enum NyoraSyncMangaMetadata {
-    private static let namespace = "nyora"
-    private static let chapterKeys = "chapterKeys"
-
-    static func mergingChapterKeys(
-        _ additions: [String: String],
-        into metadata: [String: Any] = [:]
-    ) -> [String: Any] {
-        var result = metadata
-        var nyora = result[namespace] as? [String: Any] ?? [:]
-        var keys = nyora[chapterKeys] as? [String: String] ?? [:]
-        for (chapterID, contentKey) in additions where !chapterID.isEmpty && !contentKey.isEmpty {
-            keys[chapterID] = contentKey
-        }
-        nyora[chapterKeys] = keys
-        result[namespace] = nyora
-        return result
+    static func nativeContentKey(
+        wireID: String,
+        mangaID: String,
+        localChapterKeys: [String: String]
+    ) -> String? {
+        if !NyoraBackupIdentity.isCanonicalEntityID(wireID) { return wireID }
+        return localChapterKeys["\(mangaID)\0\(wireID)"]
     }
 
-    static func chapterKey(chapterID: String, metadata: Any?) -> String? {
-        guard let object = object(from: metadata),
-              let nyora = object[namespace] as? [String: Any] else { return nil }
-        let contentKey = (nyora[chapterKeys] as? [String: String])?[chapterID]
-            ?? (nyora[chapterKeys] as? [String: Any])?[chapterID] as? String
-        guard let contentKey,
-              !contentKey.isEmpty else { return nil }
-        return contentKey
+    static func logicalChapterID(mangaID: String, wireID: String) -> String? {
+        if NyoraBackupIdentity.isCanonicalEntityID(wireID) { return wireID }
+        return try? NyoraBackupIdentity.chapterID(mangaID: mangaID, chapterKey: wireID)
     }
-
-    static func chapterKeys(metadata: Any?) -> [String: String] {
-        guard let object = object(from: metadata),
-              let nyora = object[namespace] as? [String: Any] else { return [:] }
-        if let keys = nyora[chapterKeys] as? [String: String] { return keys }
-        return (nyora[chapterKeys] as? [String: Any])?.compactMapValues { $0 as? String } ?? [:]
-    }
-
-    static func object(from metadata: Any?) -> [String: Any]? {
-        if let object = metadata as? [String: Any] { return object }
-        guard let string = metadata as? String,
-              let data = string.data(using: .utf8) else { return nil }
-        return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-    }
-
 }
 
 enum NyoraSyncRowReconciler {
@@ -126,14 +86,30 @@ enum NyoraSyncRowReconciler {
         return newest.keys.sorted().compactMap { newest[$0] }
     }
 
-    static func newestHistoryRows(
-        _ rows: [[String: Any]],
-        resolveChapterKey: (_ mangaID: String, _ wireChapterID: String) -> String?
-    ) -> [[String: Any]] {
-        newestRows(rows) { row in
+    static func newestChapterRows(_ rows: [[String: Any]], pageScoped: Bool) -> [[String: Any]] {
+        var groups: [String: [[String: Any]]] = [:]
+        for row in rows {
             guard let mangaID = row["manga_id"] as? String,
-                  let chapterID = row["chapter_id"] as? String else { return nil }
-            return "\(mangaID)\0\(resolveChapterKey(mangaID, chapterID) ?? chapterID)"
+                  let wireID = row["chapter_id"] as? String,
+                  let logicalID = NyoraSyncChapterTransport.logicalChapterID(
+                    mangaID: mangaID,
+                    wireID: wireID
+                  ) else { continue }
+            let page = pageScoped ? "\0\((row["page"] as? NSNumber)?.intValue ?? -1)" : ""
+            groups["\(mangaID)\0\(logicalID)\(page)", default: []].append(row)
+        }
+        return groups.keys.sorted().compactMap { key in
+            guard let group = groups[key],
+                  var winner = group.dropFirst().reduce(group.first, { current, candidate in
+                    guard let current else { return candidate }
+                    return isNewer(candidate, than: current) ? candidate : current
+                  }) else { return nil }
+            if NyoraBackupIdentity.isCanonicalEntityID((winner["chapter_id"] as? String) ?? ""),
+               let nativeID = group.compactMap({ $0["chapter_id"] as? String })
+                .filter({ !NyoraBackupIdentity.isCanonicalEntityID($0) }).sorted().first {
+                winner["chapter_id"] = nativeID
+            }
+            return winner
         }
     }
 
@@ -535,28 +511,6 @@ final class NyoraSyncClient: ObservableObject {
         return (try? NyoraBackupIdentity.chapterID(mangaID: mangaID, chapterKey: chapterKey)) ?? ""
     }
 
-    private nonisolated static func nativeChapterKey(
-        wireID: String,
-        wireTitle: String?,
-        mangaMetadata: Any?,
-        mangaID: String,
-        chapters: [ChapterObject]
-    ) -> String? {
-        guard NyoraBackupIdentity.isCanonicalEntityID(wireID) else { return wireID }
-        if let contentKey = NyoraSyncMangaMetadata.chapterKey(chapterID: wireID, metadata: mangaMetadata),
-           (try? NyoraBackupIdentity.chapterID(mangaID: mangaID, chapterKey: contentKey)) == wireID {
-            return contentKey
-        }
-        if let wireTitle,
-           let metadata = NyoraTransitionalChapterWire.decode(wireTitle),
-           (try? NyoraBackupIdentity.chapterID(mangaID: mangaID, chapterKey: metadata.contentKey)) == wireID {
-            return metadata.contentKey
-        }
-        return chapters.first { chapter in
-            (try? NyoraBackupIdentity.chapterID(mangaID: mangaID, chapterKey: chapter.id)) == wireID
-        }?.id
-    }
-
     private nonisolated static func sourceID(from row: [String: Any]) -> String? {
         if let direct = row["source_id"] as? String,
            let canonical = try? NyoraSyncIdentity.sourceID(direct) {
@@ -666,12 +620,7 @@ final class NyoraSyncClient: ObservableObject {
     /// Build a `nyora_manga` metadata row (android/web schema) from a local MangaObject, so history
     /// and favourites carry title/cover/source and render on any device — even before the source is
     /// installed. `source_ref` carries the current `data:*` source identity.
-    private nonisolated static func mangaRow(
-        _ m: MangaObject,
-        now: String,
-        chapterKeys: [String: String] = [:],
-        existingMetadata: [String: Any] = [:]
-    ) -> [String: Any] {
+    private nonisolated static func mangaRow(_ m: MangaObject, now: String) -> [String: Any] {
         let name = sourceRefName(for: m.sourceId)
         let people = [m.author, m.artist]
             .compactMap { $0 }
@@ -681,7 +630,7 @@ final class NyoraSyncClient: ObservableObject {
             data: JSONSerialization.data(withJSONObject: ["name": name]),
             encoding: .utf8
         )) ?? "{\"name\":\"\"}"
-        var row: [String: Any] = [
+        return [
             "id": mangaId(sourceId: m.sourceId, mangaKey: m.id),
             "title": m.title,
             "url": m.id,
@@ -696,13 +645,6 @@ final class NyoraSyncClient: ObservableObject {
             "source_ref": sourceRef,
             "updated_at": now
         ]
-        if !chapterKeys.isEmpty {
-            row["metadata_json"] = NyoraSyncMangaMetadata.mergingChapterKeys(
-                chapterKeys,
-                into: existingMetadata
-            )
-        }
-        return row
     }
 
     private nonisolated static func jsonArrayString(_ arr: [String]) -> String {
@@ -940,19 +882,10 @@ final class NyoraSyncClient: ObservableObject {
     @discardableResult
     func pushHistory() async throws -> Int {
         let now = Self.iso.string(from: Date())
-        let remoteMangaRows = try await select(table: "nyora_manga", since: nil)
-        let existingMetadataByManga: [String: String] = Dictionary(uniqueKeysWithValues: remoteMangaRows.compactMap { row in
-            guard let id = row["id"] as? String,
-                  let metadata = NyoraSyncMangaMetadata.object(from: row["metadata_json"]),
-                  let data = try? JSONSerialization.data(withJSONObject: metadata),
-                  let string = String(data: data, encoding: .utf8) else { return nil }
-            return (id, string)
-        })
         let (historyRows, mangaRows): ([[String: Any]], [[String: Any]]) =
             await CoreDataManager.shared.container.performBackgroundTask { context in
                 var history: [[String: Any]] = []
                 var mangaObjects: [String: MangaObject] = [:]
-                var chapterKeysByManga: [String: [String: String]] = [:]
                 for h in CoreDataManager.shared.getHistory(context: context) {
                     guard (try? NyoraSyncIdentity.sourceID(h.sourceId)) != nil,
                           !h.mangaId.isEmpty, !h.chapterId.isEmpty else { continue }
@@ -968,18 +901,23 @@ final class NyoraSyncClient: ObservableObject {
                     let percent: Double = h.completed
                         ? 1.0
                         : (total > 0 && page > 0 ? min(Double(page) / Double(total), 1.0) : 0.0)
-                    history.append([
+                    var row: [String: Any] = [
                         "manga_id": mid,
                         "source_id": Self.sourceRefName(for: h.sourceId),
-                        "chapter_id": chapterID,
-                        "chapter_title": h.chapter?.title ?? "",
                         "page": page,
                         "scroll": h.scrollPosition?.doubleValue ?? 0.0,
                         "percent": percent,
                         "chapters_count": 0,
                         "updated_at": h.dateRead.map { Self.iso.string(from: $0) } ?? now
-                    ])
-                    chapterKeysByManga[mid, default: [:]][chapterID] = h.chapterId
+                    ]
+                    row.merge(
+                        NyoraSyncChapterTransport.fields(
+                            contentKey: h.chapterId,
+                            title: h.chapter?.title ?? ""
+                        ),
+                        uniquingKeysWith: { _, portable in portable }
+                    )
+                    history.append(row)
                     // Carry each history item's manga metadata so it renders (title/cover/source)
                     // on any device — even one where the manga isn't in the library.
                     if mangaObjects[mid] == nil,
@@ -988,14 +926,7 @@ final class NyoraSyncClient: ObservableObject {
                     }
                 }
                 let manga = mangaObjects.keys.sorted().compactMap { mid in
-                    mangaObjects[mid].map {
-                        Self.mangaRow(
-                            $0,
-                            now: now,
-                            chapterKeys: chapterKeysByManga[mid] ?? [:],
-                            existingMetadata: NyoraSyncMangaMetadata.object(from: existingMetadataByManga[mid]) ?? [:]
-                        )
-                    }
+                    mangaObjects[mid].map { Self.mangaRow($0, now: now) }
                 }
                 return (history, manga)
             }
@@ -1029,23 +960,7 @@ final class NyoraSyncClient: ObservableObject {
             }
             return result
         }
-        let rows = NyoraSyncRowReconciler.newestHistoryRows(selectedRows) { mangaID, wireChapterID in
-            guard NyoraBackupIdentity.isCanonicalEntityID(wireChapterID) else { return wireChapterID }
-            if let contentKey = NyoraSyncMangaMetadata.chapterKey(
-                chapterID: wireChapterID,
-                metadata: mangaById[mangaID]?["metadata_json"]
-            ), (try? NyoraBackupIdentity.chapterID(mangaID: mangaID, chapterKey: contentKey)) == wireChapterID {
-                return contentKey
-            }
-            if let row = selectedRows.first(where: {
-                ($0["manga_id"] as? String) == mangaID && ($0["chapter_id"] as? String) == wireChapterID
-            }), let title = row["chapter_title"] as? String,
-               let transitional = NyoraTransitionalChapterWire.decode(title),
-               (try? NyoraBackupIdentity.chapterID(mangaID: mangaID, chapterKey: transitional.contentKey)) == wireChapterID {
-                return transitional.contentKey
-            }
-            return localChapterKeys["\(mangaID)\0\(wireChapterID)"]
-        }
+        let rows = NyoraSyncRowReconciler.newestChapterRows(selectedRows, pageScoped: false)
 
         var changed = 0
         await CoreDataManager.shared.container.performBackgroundTask { context in
@@ -1061,17 +976,10 @@ final class NyoraSyncClient: ObservableObject {
                 ) else { continue }
                 let sourceId = location.sourceID
                 let key = location.contentKey
-                let chapterCandidates = CoreDataManager.shared.getChapters(
-                    sourceId: sourceId,
-                    mangaId: key,
-                    context: context
-                )
-                guard let chapterId = Self.nativeChapterKey(
+                guard let chapterId = NyoraSyncChapterTransport.nativeContentKey(
                     wireID: wireChapterID,
-                    wireTitle: row["chapter_title"] as? String,
-                    mangaMetadata: mangaById[mid]?["metadata_json"],
                     mangaID: mid,
-                    chapters: chapterCandidates
+                    localChapterKeys: localChapterKeys
                 ) else { continue }
 
                 let deleted = (row["deleted_at"] as? String).map { !$0.isEmpty } ?? false
@@ -1092,14 +1000,13 @@ final class NyoraSyncClient: ObservableObject {
 
                 let mrow = mangaById[mid]
                 let rawTitle = row["chapter_title"] as? String
-                let transitional = rawTitle.flatMap(NyoraTransitionalChapterWire.decode)
                 _ = NyoraSyncGraphMaterializer.ensureMangaAndChapter(
                     sourceID: sourceId,
                     mangaKey: key,
                     mangaTitle: (mrow?["title"] as? String) ?? key,
                     mangaCover: (mrow?["cover_url"] as? String) ?? (mrow?["large_cover_url"] as? String),
                     chapterKey: chapterId,
-                    chapterTitle: transitional?.title ?? rawTitle,
+                    chapterTitle: rawTitle,
                     context: context
                 )
 
@@ -1435,12 +1342,6 @@ final class NyoraSyncClient: ObservableObject {
     @discardableResult
     func pushBookmarks() async throws -> Int {
         let now = Self.iso.string(from: Date())
-        let remoteMangaRows = try await select(table: "nyora_manga", since: nil)
-        let existingMetadataByManga: [String: [String: Any]] = Dictionary(uniqueKeysWithValues: remoteMangaRows.compactMap { row in
-            guard let id = row["id"] as? String,
-                  let metadata = NyoraSyncMangaMetadata.object(from: row["metadata_json"]) else { return nil }
-            return (id, metadata)
-        })
         let bookmarks = NyoraBookmarkStore.shared.bookmarks
         guard !bookmarks.isEmpty else { return 0 }
         let bookmarkIDs = await CoreDataManager.shared.container.performBackgroundTask { context in
@@ -1449,7 +1350,6 @@ final class NyoraSyncClient: ObservableObject {
 
         var bookmarkRows: [[String: Any]] = []
         var mangaRowsByID: [String: [String: Any]] = [:]
-        var chapterKeysByManga: [String: [String: String]] = [:]
         for bm in bookmarks {
             let mid = Self.mangaId(sourceId: bm.sourceId, mangaKey: bm.mangaId)
             let chapterID = Self.chapterId(
@@ -1459,11 +1359,9 @@ final class NyoraSyncClient: ObservableObject {
             )
             guard !mid.isEmpty, !chapterID.isEmpty,
                   let bookmarkID = bookmarkIDs[bm.id] else { continue }
-            bookmarkRows.append([
+            var row: [String: Any] = [
                 "id": bookmarkID,
                 "manga_id": mid,
-                "chapter_id": chapterID,
-                "chapter_title": bm.chapterTitle ?? "",
                 "page": bm.page,
                 "scroll": 0,
                 "note": bm.note ?? "",
@@ -1471,8 +1369,15 @@ final class NyoraSyncClient: ObservableObject {
                 "percent": 0,
                 "created_at": Self.iso.string(from: bm.createdAt),
                 "updated_at": now
-            ])
-            chapterKeysByManga[mid, default: [:]][chapterID] = bm.chapterId
+            ]
+            row.merge(
+                NyoraSyncChapterTransport.fields(
+                    contentKey: bm.chapterId,
+                    title: bm.chapterTitle ?? ""
+                ),
+                uniquingKeysWith: { _, portable in portable }
+            )
+            bookmarkRows.append(row)
             if mangaRowsByID[mid] == nil {
                 let name = Self.sourceRefName(for: bm.sourceId)
                 let sourceRef = (try? String(
@@ -1491,14 +1396,7 @@ final class NyoraSyncClient: ObservableObject {
                 ]
             }
         }
-        let mangaRows = mangaRowsByID.keys.sorted().compactMap { mid -> [String: Any]? in
-            guard var row = mangaRowsByID[mid] else { return nil }
-            row["metadata_json"] = NyoraSyncMangaMetadata.mergingChapterKeys(
-                chapterKeysByManga[mid] ?? [:],
-                into: existingMetadataByManga[mid] ?? [:]
-            )
-            return row
-        }
+        let mangaRows = mangaRowsByID.keys.sorted().compactMap { mangaRowsByID[$0] }
         let a = try await upsert(table: "nyora_manga", rows: mangaRows)
         let b = try await upsert(table: "nyora_bookmark", rows: bookmarkRows)
         return max(a, b)
@@ -1528,27 +1426,7 @@ final class NyoraSyncClient: ObservableObject {
             }
             return result
         }
-        let rows = NyoraSyncRowReconciler.newestRows(selectedRows) { row in
-            guard let mangaID = row["manga_id"] as? String,
-                  let chapterID = row["chapter_id"] as? String,
-                  let page = (row["page"] as? NSNumber)?.intValue else { return nil }
-            let logicalChapter: String
-            if !NyoraBackupIdentity.isCanonicalEntityID(chapterID) {
-                logicalChapter = chapterID
-            } else if let contentKey = NyoraSyncMangaMetadata.chapterKey(
-                chapterID: chapterID,
-                metadata: mangaById[mangaID]?["metadata_json"]
-            ), (try? NyoraBackupIdentity.chapterID(mangaID: mangaID, chapterKey: contentKey)) == chapterID {
-                logicalChapter = contentKey
-            } else if let title = row["chapter_title"] as? String,
-                      let transitional = NyoraTransitionalChapterWire.decode(title),
-                      (try? NyoraBackupIdentity.chapterID(mangaID: mangaID, chapterKey: transitional.contentKey)) == chapterID {
-                logicalChapter = transitional.contentKey
-            } else {
-                logicalChapter = chapterKeys["\(mangaID)\0\(chapterID)"] ?? chapterID
-            }
-            return "\(mangaID)\0\(logicalChapter)\0\(page)"
-        }
+        let rows = NyoraSyncRowReconciler.newestChapterRows(selectedRows, pageScoped: true)
 
         var merged: [NyoraBookmark] = []
         var deletedIds = Set<String>()
@@ -1564,25 +1442,11 @@ final class NyoraSyncClient: ObservableObject {
             let sourceId = location.sourceID
             let key = location.contentKey
             let rawTitle = row["chapter_title"] as? String
-            let transitional = rawTitle.flatMap(NyoraTransitionalChapterWire.decode)
-            let chapterId: String
-            if NyoraBackupIdentity.isCanonicalEntityID(wireChapterID) {
-                if let contentKey = NyoraSyncMangaMetadata.chapterKey(
-                    chapterID: wireChapterID,
-                    metadata: mangaById[mid]?["metadata_json"]
-                ), (try? NyoraBackupIdentity.chapterID(mangaID: mid, chapterKey: contentKey)) == wireChapterID {
-                    chapterId = contentKey
-                } else if let transitional,
-                          (try? NyoraBackupIdentity.chapterID(mangaID: mid, chapterKey: transitional.contentKey)) == wireChapterID {
-                    chapterId = transitional.contentKey
-                } else if let native = chapterKeys["\(mid)\0\(wireChapterID)"] {
-                    chapterId = native
-                } else {
-                    continue
-                }
-            } else {
-                chapterId = wireChapterID
-            }
+            guard let chapterId = NyoraSyncChapterTransport.nativeContentKey(
+                wireID: wireChapterID,
+                mangaID: mid,
+                localChapterKeys: chapterKeys
+            ) else { continue }
             let localId = "\(sourceId)\u{1}\(key)\u{1}\(chapterId)\u{1}\(page)"
             let portableID: String
             if let rawID = row["id"] as? String,
@@ -1605,7 +1469,7 @@ final class NyoraSyncClient: ObservableObject {
                 mangaTitle: (mrow?["title"] as? String) ?? key,
                 mangaCover: (mrow?["cover_url"] as? String) ?? (mrow?["large_cover_url"] as? String),
                 chapterKey: chapterId,
-                chapterTitle: transitional?.title ?? rawTitle
+                chapterTitle: rawTitle
             ))
             merged.append(NyoraBookmark(
                 sourceId: sourceId,
@@ -1613,7 +1477,7 @@ final class NyoraSyncClient: ObservableObject {
                 mangaTitle: (mrow?["title"] as? String) ?? key,
                 mangaCover: (mrow?["cover_url"] as? String) ?? (mrow?["large_cover_url"] as? String),
                 chapterId: chapterId,
-                chapterTitle: (transitional?.title ?? rawTitle).flatMap { $0.isEmpty ? nil : $0 },
+                chapterTitle: rawTitle.flatMap { $0.isEmpty ? nil : $0 },
                 page: page,
                 note: (row["note"] as? String).flatMap { $0.isEmpty ? nil : $0 },
                 imageUrl: (row["image_url"] as? String).flatMap { $0.isEmpty ? nil : $0 },
