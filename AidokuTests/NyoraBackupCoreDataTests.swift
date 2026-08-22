@@ -28,6 +28,23 @@ struct NyoraBackupCoreDataTests {
         #expect(result.omissions["localManga"] == 1)
     }
 
+    @Test("Projection supplies a valid tracking status and excludes filter groups")
+    func trackingFallbackAndFilterGroupExclusion() async throws {
+        let harness = try await Harness()
+        try await harness.seedPortableGraph(categoryTitle: "Shelf")
+        try await harness.clearTrackingStatusAndAddFilterGroup()
+
+        let result = try await harness.repository.project(
+            archiveID: archiveID,
+            createdAt: timestamp
+        )
+
+        #expect(result.tracking.single?.status == NyoraPortableTrackingStatus.fallback)
+        #expect(result.categories.map(\.title) == ["Shelf"])
+        #expect(NyoraPortableCategoryFilter.includes(isFilterGroup: true) == false)
+        #expect(throws: Never.self) { try NyoraBackupCodec.encode(result) }
+    }
+
     @Test("Durable archive, baseline, and collision-safe maps survive repository restart")
     func durableStateSurvivesRestart() async throws {
         let harness = try await Harness()
@@ -317,6 +334,20 @@ private final class Harness: @unchecked Sendable {
             let file = LocalFileInfoObject(context: context)
             file.path = "/private/local.cbz"
             manga.fileInfo = file
+            try context.save()
+        }
+    }
+
+    func clearTrackingStatusAndAddFilterGroup() async throws {
+        try await container.performBackgroundTask { context in
+            let track = try #require(context.fetch(TrackObject.fetchRequest()).first)
+            track.setValue(nil, forKey: "nyoraStatus")
+            let filterGroup = CategoryObject(context: context)
+            filterGroup.title = "Unread"
+            filterGroup.group = true
+            filterGroup.sort = 1
+            filterGroup.setValue(secondCategoryID, forKey: "nyoraPortableID")
+            filterGroup.setValue(try #require(NyoraBackupDate.parse(timestamp)), forKey: "nyoraUpdatedAt")
             try context.save()
         }
     }

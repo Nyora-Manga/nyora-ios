@@ -2,6 +2,39 @@ import CryptoKit
 import Foundation
 import ZIPFoundation
 
+enum NyoraBackupZipEntryValidator {
+    static func isRegularFile(versionMadeBy: UInt16, externalAttributes: UInt32) -> Bool {
+        let creator = UInt8(truncatingIfNeeded: versionMadeBy >> 8)
+        switch creator {
+            case 0: // MS-DOS/FAT
+                return externalAttributes & 0x10 == 0
+            case 3, 19: // Unix and macOS
+                return (externalAttributes >> 16) & 0xf000 == 0x8000
+            default:
+                return false
+        }
+    }
+}
+
+enum NyoraBackupNumericValidator {
+    static func requireFinite(_ value: NyoraJSONValue) throws {
+        switch value {
+            case let .number(number):
+                guard number.isFinite else { throw NyoraBackupCodec.Error.invalidArchive }
+            case let .object(object):
+                try object.values.forEach(requireFinite)
+            case let .array(array):
+                try array.forEach(requireFinite)
+            case .string, .boolean, .null:
+                break
+        }
+    }
+
+    static func requireFinite(_ value: Double?) throws {
+        guard value?.isFinite != false else { throw NyoraBackupCodec.Error.invalidArchive }
+    }
+}
+
 enum NyoraBackupCodec {
     enum Error: Swift.Error, Equatable {
         case invalidArchive
@@ -110,7 +143,7 @@ enum NyoraBackupCodec {
         var extractedPaths: [String] = []
         do {
             for entry in archive {
-                guard entries[entry.path] == nil else { throw Error.invalidArchive }
+                guard entry.type == .file, entries[entry.path] == nil else { throw Error.invalidArchive }
                 var data = Data()
                 var exceededLimit = false
                 _ = try archive.extract(entry) { chunk in
@@ -237,6 +270,7 @@ enum NyoraBackupCodec {
             guard try bytes.integer(UInt32.self, at: cursor) == 0x02014b50 else {
                 throw Error.invalidArchive
             }
+            let versionMadeBy = try bytes.integer(UInt16.self, at: cursor + 4)
             let versionNeeded = try bytes.integer(UInt16.self, at: cursor + 6)
             let flags = try bytes.integer(UInt16.self, at: cursor + 8)
             let method = try bytes.integer(UInt16.self, at: cursor + 10)
@@ -263,8 +297,10 @@ enum NyoraBackupCodec {
                   localOffset != .max,
                   startingDisk == 0,
                   entryCommentLength == 0,
-                  externalAttributes & 0x10 == 0,
-                  ((externalAttributes >> 16) & 0xf000) != 0x4000,
+                  NyoraBackupZipEntryValidator.isRegularFile(
+                      versionMadeBy: versionMadeBy,
+                      externalAttributes: externalAttributes
+                  ),
                   try validExtraFields(extra) else {
                 throw Error.invalidArchive
             }
@@ -484,6 +520,7 @@ enum NyoraBackupCodec {
         for source in snapshot.sources {
             do { try NyoraBackupIdentity.requireRemoteSourceID(source.id) } catch { throw Error.invalidArchive }
             try validateRow(id: source.id, updatedAt: source.updatedAt, deletedAt: source.deletedAt)
+            try source.preferences.values.forEach(NyoraBackupNumericValidator.requireFinite)
         }
         for category in snapshot.categories {
             try validateUUID(category.id)
@@ -492,6 +529,7 @@ enum NyoraBackupCodec {
         for preference in snapshot.preferences {
             guard !preference.key.isEmpty, preference.id == preference.key else { throw Error.invalidArchive }
             try validateRow(id: preference.id, updatedAt: preference.updatedAt, deletedAt: preference.deletedAt)
+            try NyoraBackupNumericValidator.requireFinite(preference.value)
         }
 
         let sourceIDs = Set(snapshot.sources.map(\.id))
@@ -507,6 +545,7 @@ enum NyoraBackupCodec {
         }
         for chapter in snapshot.chapters {
             try validateRow(id: chapter.id, updatedAt: chapter.updatedAt, deletedAt: chapter.deletedAt)
+            try NyoraBackupNumericValidator.requireFinite(chapter.number)
             guard mangaIDs.contains(chapter.mangaID),
                   chapter.id == (try? NyoraBackupIdentity.chapterID(mangaID: chapter.mangaID, chapterKey: chapter.chapterKey)) else {
                 throw Error.invalidArchive
@@ -523,6 +562,7 @@ enum NyoraBackupCodec {
         }
         for history in snapshot.history {
             try validateRow(id: history.id, updatedAt: history.updatedAt, deletedAt: history.deletedAt)
+            try NyoraBackupNumericValidator.requireFinite(history.percent)
             guard mangaIDs.contains(history.mangaID),
                   history.chapterID.map({ chapterByID[$0]?.mangaID == history.mangaID }) ?? true else {
                 throw Error.invalidArchive
@@ -538,6 +578,8 @@ enum NyoraBackupCodec {
         }
         for tracking in snapshot.tracking {
             try validateRow(id: tracking.id, updatedAt: tracking.updatedAt, deletedAt: tracking.deletedAt)
+            try NyoraBackupNumericValidator.requireFinite(tracking.progress)
+            try NyoraBackupNumericValidator.requireFinite(tracking.score)
             guard mangaIDs.contains(tracking.mangaID),
                   tracking.service.wholeMatch(of: tokenPattern) != nil,
                   tracking.status.wholeMatch(of: tokenPattern) != nil else {

@@ -47,6 +47,21 @@ struct NyoraBackupValidationTests {
         }
     }
 
+    @Test("Rejects Unix symbolic-link entries before extraction")
+    func symbolicLinkEntry() throws {
+        let bytes = try fixtureBytes()
+        var result = bytes
+        let eocd = result.count - 22
+        let centralOffset = Int(result.readLittleEndian(UInt32.self, at: eocd + 16))
+        result.writeLittleEndian(UInt16(3 << 8 | 20), at: centralOffset + 4)
+        result.writeLittleEndian(UInt32(0xa1ff << 16), at: centralOffset + 38)
+
+        #expect(throws: NyoraBackupCodec.Error.self) {
+            try NyoraBackupCodec.decode(result)
+        }
+        #expect(!NyoraBackupZipEntryValidator.isRegularFile(versionMadeBy: 3 << 8 | 20, externalAttributes: 0xa1ff << 16))
+    }
+
     @Test("Rejects unsafe, duplicate, unknown, and out-of-order entry names")
     func entryNamesAndOrder() throws {
         let bytes = try fixtureBytes()
@@ -165,6 +180,27 @@ struct NyoraBackupValidationTests {
         invalid = base
         invalid.tracking[0].service = "AniList"
         #expect(throws: NyoraBackupCodec.Error.self) { try NyoraBackupCodec.encode(invalid) }
+    }
+
+    @Test("Rejects non-finite portable numeric values")
+    func nonFiniteNumbers() throws {
+        let base = try snapshot()
+
+        var invalid = base
+        invalid.chapters[0].number = .nan
+        #expect(throws: NyoraBackupCodec.Error.self) { try NyoraBackupCodec.encode(invalid) }
+
+        invalid = base
+        invalid.history[0].percent = .infinity
+        #expect(throws: NyoraBackupCodec.Error.self) { try NyoraBackupCodec.encode(invalid) }
+
+        invalid = base
+        invalid.tracking[0].progress = -.infinity
+        #expect(throws: NyoraBackupCodec.Error.self) { try NyoraBackupCodec.encode(invalid) }
+
+        #expect(throws: NyoraBackupCodec.Error.self) {
+            try NyoraBackupNumericValidator.requireFinite(.number(.nan))
+        }
     }
 
     private func fixtureBytes() throws -> Data {

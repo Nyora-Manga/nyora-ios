@@ -2,6 +2,19 @@ import CoreData
 import CryptoKit
 import Foundation
 
+enum NyoraPortableTrackingStatus {
+    static let fallback = "unknown"
+
+    static func normalized(_ value: String?) -> String {
+        guard let value, !value.isEmpty else { return fallback }
+        return value
+    }
+}
+
+enum NyoraPortableCategoryFilter {
+    static func includes(isFilterGroup: Bool) -> Bool { !isFilterGroup }
+}
+
 struct NyoraCoreDataProjector {
     private let bookmarkSink: NyoraBackupBookmarkSink?
     private let appVersion: String
@@ -86,7 +99,10 @@ struct NyoraCoreDataProjector {
         }
         chapters.sort { $0.id < $1.id }
 
-        let categoryObjects = try fetch("Category", in: context).filter { !bool("nyoraBackupExcluded", on: $0) }
+        let categoryObjects = try fetch("Category", in: context).filter {
+            !bool("nyoraBackupExcluded", on: $0)
+                && NyoraPortableCategoryFilter.includes(isFilterGroup: bool("group", on: $0))
+        }
         var categoryIDs: [NSManagedObjectID: String] = [:]
         for object in categoryObjects {
             categoryIDs[object.objectID] = portableCategoryID(object)
@@ -162,7 +178,7 @@ struct NyoraCoreDataProjector {
                 id: "\(service):\(remoteID)",
                 mangaID: mangaID,
                 service: service,
-                status: optionalString("nyoraStatus", on: object) ?? "",
+                status: NyoraPortableTrackingStatus.normalized(optionalString("nyoraStatus", on: object)),
                 updatedAt: timestamp("nyoraUpdatedAt", on: object, fallback: createdAt),
                 progress: (object.value(forKey: "nyoraProgress") as? NSNumber)?.doubleValue,
                 score: (object.value(forKey: "nyoraScore") as? NSNumber)?.doubleValue,
