@@ -3,35 +3,29 @@ import SwiftUI
 struct BackupContentView: View {
     let file: NyoraBackupFile
 
-    @State private var mode: NyoraRestoreMode = .merge
-    @State private var plan: NyoraRestorePlan?
-    @State private var appliedPlan: NyoraRestorePlan?
-    @State private var busy = false
-    @State private var errorMessage: String?
+    @StateObject private var model: NyoraBackupRestoreViewModel
     @State private var showReplaceConfirmation = false
 
     @Environment(\.dismiss) private var dismiss
 
-    private let session: NyoraBackupRestoreSession
-
     init(file: NyoraBackupFile) {
         self.file = file
-        session = NyoraBackupRestoreSession()
+        _model = StateObject(wrappedValue: NyoraBackupRestoreViewModel(bytes: file.bytes))
     }
 
     var body: some View {
         PlatformNavigationStack {
             List {
                 metadataSection
-                if let plan {
+                if let plan = model.plan {
                     modeSection
                     sectionSummary(plan)
                     diagnostics(plan)
                     restoreSection
-                } else if busy {
+                } else if model.busy {
                     Section { ProgressView("Validating and planning…") }
                 }
-                if let appliedPlan {
+                if let appliedPlan = model.appliedPlan {
                     appliedSection(appliedPlan)
                 }
             }
@@ -40,7 +34,7 @@ struct BackupContentView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { CloseButton { dismiss() } }
             }
-            .task { await preview() }
+            .task { await model.preview() }
             .alert("Replace portable data?", isPresented: $showReplaceConfirmation) {
                 Button(NSLocalizedString("CANCEL"), role: .cancel) {}
                 Button("Replace", role: .destructive) { apply(confirmReplace: true) }
@@ -49,11 +43,14 @@ struct BackupContentView: View {
             }
             .alert(
                 NSLocalizedString("BACKUP_ERROR"),
-                isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })
+                isPresented: Binding(
+                    get: { model.errorMessage != nil },
+                    set: { if !$0 { model.errorMessage = nil } }
+                )
             ) {
-                Button(NSLocalizedString("OK"), role: .cancel) { errorMessage = nil }
+                Button(NSLocalizedString("OK"), role: .cancel) { model.errorMessage = nil }
             } message: {
-                Text(errorMessage ?? NSLocalizedString("UNKNOWN"))
+                Text(model.errorMessage ?? NSLocalizedString("UNKNOWN"))
             }
         }
     }
@@ -72,17 +69,17 @@ struct BackupContentView: View {
 
     private var modeSection: some View {
         Section {
-            Picker("Restore mode", selection: $mode) {
+            Picker("Restore mode", selection: $model.mode) {
                 Text("Merge").tag(NyoraRestoreMode.merge)
                 Text("Replace").tag(NyoraRestoreMode.replace)
             }
             .pickerStyle(.segmented)
-            .disabled(busy)
-            .onChange(of: mode) { _, newMode in
-                Task { await replan(mode: newMode) }
+            .disabled(model.busy)
+            .onChange(of: model.mode) { _, newMode in
+                Task { await model.replan(mode: newMode) }
             }
         } footer: {
-            Text(mode == .merge
+            Text(model.mode == .merge
                 ? "Merge keeps the newest version of each portable item."
                 : "Replace makes portable data match this archive and requires confirmation.")
         }
@@ -131,19 +128,19 @@ struct BackupContentView: View {
     private var restoreSection: some View {
         Section {
             LargeButton {
-                if mode == .replace {
+                if model.mode == .replace {
                     showReplaceConfirmation = true
                 } else {
                     apply(confirmReplace: false)
                 }
             } label: {
                 HStack {
-                    if busy { ProgressView() }
+                    if model.busy { ProgressView() }
                     Image(systemName: "gearshape.arrow.trianglehead.2.clockwise.rotate.90")
-                    Text(mode == .merge ? "Merge backup" : "Replace with backup")
+                    Text(model.mode == .merge ? "Merge backup" : "Replace with backup")
                 }
             }
-            .disabled(busy)
+            .disabled(model.busy)
         }
     }
 
@@ -166,21 +163,55 @@ struct BackupContentView: View {
         }
     }
 
-    private func preview() async {
-        busy = true
+    private func apply(confirmReplace: Bool) {
+        Task {
+            if await model.apply(confirmReplace: confirmReplace) {
+                NotificationCenter.default.post(name: .updateHistory, object: nil)
+                NotificationCenter.default.post(name: .updateTrackers, object: nil)
+                NotificationCenter.default.post(name: .updateCategories, object: nil)
+                NotificationCenter.default.post(name: .updateLibrary, object: nil)
+            }
+        }
+    }
+}
+
+@MainActor
+final class NyoraBackupRestoreViewModel: ObservableObject {
+    @Published var mode: NyoraRestoreMode = .merge
+    @Published private(set) var plan: NyoraRestorePlan?
+    @Published private(set) var appliedPlan: NyoraRestorePlan?
+    @Published private(set) var busy = false
+    @Published var errorMessage: String?
+
+    private let bytes: Data
+    private let session: NyoraBackupRestoreSession
+    private var operationCount = 0
+
+    init(
+        bytes: Data,
+        session: NyoraBackupRestoreSession = NyoraBackupRestoreSession()
+    ) {
+        self.bytes = bytes
+        self.session = session
+    }
+
+    func preview() async {
+        beginOperation()
+        defer { finishOperation() }
         do {
-            plan = try await session.preview(bytes: file.bytes)
+            plan = try await session.preview(bytes: bytes)
             mode = .merge
         } catch NyoraBackupRestoreSession.FlowError.staleOperation {
             return
         } catch {
             errorMessage = error.localizedDescription
         }
-        busy = false
     }
 
-    private func replan(mode: NyoraRestoreMode) async {
-        busy = true
+    func replan(mode: NyoraRestoreMode) async {
+        beginOperation()
+        defer { finishOperation() }
+        self.mode = mode
         appliedPlan = nil
         do {
             plan = try await session.select(mode: mode)
@@ -189,24 +220,32 @@ struct BackupContentView: View {
         } catch {
             errorMessage = error.localizedDescription
         }
-        busy = false
     }
 
-    private func apply(confirmReplace: Bool) {
-        busy = true
-        Task {
-            do {
-                let result = try await session.apply(confirmReplace: confirmReplace)
-                appliedPlan = result
-                plan = result
-                NotificationCenter.default.post(name: .updateHistory, object: nil)
-                NotificationCenter.default.post(name: .updateTrackers, object: nil)
-                NotificationCenter.default.post(name: .updateCategories, object: nil)
-                NotificationCenter.default.post(name: .updateLibrary, object: nil)
-            } catch {
-                errorMessage = error.localizedDescription
-            }
-            busy = false
+    func apply(confirmReplace: Bool) async -> Bool {
+        beginOperation()
+        defer { finishOperation() }
+        do {
+            let result = try await session.apply(confirmReplace: confirmReplace)
+            appliedPlan = result
+            plan = result
+            return true
+        } catch NyoraBackupRestoreSession.FlowError.staleOperation {
+            return false
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
         }
+    }
+
+    private func beginOperation() {
+        operationCount += 1
+        busy = true
+        errorMessage = nil
+    }
+
+    private func finishOperation() {
+        operationCount = max(0, operationCount - 1)
+        busy = operationCount > 0
     }
 }
