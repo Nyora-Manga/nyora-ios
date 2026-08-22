@@ -16,6 +16,7 @@ struct NyoraBackupOperations: Sendable {
         let repository = NyoraCoreDataBackupRepository(
             container: CoreDataManager.shared.container,
             bookmarkSink: NyoraApplicationBookmarkSink.shared,
+            portableStateSink: NyoraApplicationPortableStateSink.shared,
             syncBarrier: NyoraIOSSyncBarrier.shared
         )
         return NyoraBackupOperations(
@@ -151,6 +152,117 @@ actor NyoraBackupRestoreSession {
                 state.errorDescription = error.localizedDescription
             }
             throw error
+        }
+    }
+}
+
+final class NyoraApplicationPortableStateSink: NyoraBackupPortableStateSink, @unchecked Sendable {
+    static let shared = NyoraApplicationPortableStateSink()
+
+    private static let portablePreferences: [(portable: String, defaults: String)] = [
+        ("browse.languages", "Browse.languages"),
+        ("browse.content-ratings", "Browse.contentRatings"),
+        ("sources.disable-nsfw", "Sources.disableNsfw"),
+    ]
+    private static let sensitiveFragments = [
+        "apikey", "cookie", "credential", "login", "password", "refreshtoken", "secret", "token",
+    ]
+
+    private init() {}
+
+    func snapshot(observedAt: String) -> NyoraPortableApplicationState {
+        let defaults = UserDefaults.standard
+        let dictionary = defaults.dictionaryRepresentation()
+        let installed = Set(dictionary.compactMap { key, value -> String? in
+            guard key.hasSuffix(".parserSource"), let sourceID = value as? String,
+                  sourceID.hasPrefix("data:") else { return nil }
+            return sourceID
+        })
+        let pinned = Set((defaults.stringArray(forKey: "Browse.pinnedList") ?? []).filter { $0.hasPrefix("data:") })
+        let configured = Set(dictionary.keys.compactMap { key -> String? in
+            guard key.hasPrefix("data:"), let separator = key.firstIndex(of: ".") else { return nil }
+            return String(key[..<separator])
+        })
+        let sourceIDs = installed.union(pinned).union(configured)
+        let sources = sourceIDs.sorted().map { sourceID in
+            let prefix = sourceID + "."
+            var preferences: [String: NyoraJSONValue] = [:]
+            for (key, value) in dictionary where key.hasPrefix(prefix) && key != "\(sourceID).parserSource" {
+                let portableKey = String(key.dropFirst(prefix.count))
+                guard Self.isPortableSourcePreference(portableKey),
+                      let portableValue = Self.jsonValue(value) else { continue }
+                preferences[portableKey] = portableValue
+            }
+            return NyoraBackupSource(
+                id: sourceID,
+                catalogueRevision: "",
+                installed: installed.contains(sourceID),
+                pinned: pinned.contains(sourceID),
+                preferences: preferences,
+                updatedAt: observedAt
+            )
+        }
+        let preferences = Self.portablePreferences.compactMap { mapping -> NyoraBackupPreference? in
+            guard let value = dictionary[mapping.defaults], let portableValue = Self.jsonValue(value) else { return nil }
+            return .init(key: mapping.portable, value: portableValue, updatedAt: observedAt)
+        }
+        return .init(sources: sources, preferences: preferences)
+    }
+
+    func publish(_ state: NyoraPortableApplicationState) {
+        let defaults = UserDefaults.standard
+        let dictionary = defaults.dictionaryRepresentation()
+        let managedSourceIDs = Set(state.sources.map(\.id))
+        for key in dictionary.keys {
+            guard let sourceID = managedSourceIDs.first(where: { key.hasPrefix($0 + ".") }),
+                  key != "\(sourceID).parserSource" else { continue }
+            let portableKey = String(key.dropFirst(sourceID.count + 1))
+            if Self.isPortableSourcePreference(portableKey) { defaults.removeObject(forKey: key) }
+        }
+        for source in state.sources where source.deletedAt == nil {
+            for (key, value) in source.preferences {
+                defaults.set(Self.propertyListValue(value), forKey: "\(source.id).\(key)")
+            }
+        }
+        let localPinned = (defaults.stringArray(forKey: "Browse.pinnedList") ?? []).filter { !$0.hasPrefix("data:") }
+        let portablePinned = state.sources.filter { $0.deletedAt == nil && $0.pinned }.map(\.id).sorted()
+        defaults.set(localPinned + portablePinned, forKey: "Browse.pinnedList")
+
+        let byKey = Dictionary(uniqueKeysWithValues: state.preferences.filter { $0.deletedAt == nil }.map { ($0.key, $0.value) })
+        for mapping in Self.portablePreferences {
+            if let value = byKey[mapping.portable] {
+                defaults.set(Self.propertyListValue(value), forKey: mapping.defaults)
+            } else {
+                defaults.removeObject(forKey: mapping.defaults)
+            }
+        }
+    }
+
+    private static func isPortableSourcePreference(_ key: String) -> Bool {
+        let normalized = key.lowercased()
+        return !sensitiveFragments.contains(where: normalized.contains)
+            && normalized != "parsersource"
+    }
+
+    private static func jsonValue(_ value: Any) -> NyoraJSONValue? {
+        switch value {
+            case let value as String: .string(value)
+            case let value as Bool: .boolean(value)
+            case let value as NSNumber: .number(value.doubleValue)
+            case let value as [String]: .array(value.map(NyoraJSONValue.string))
+            case let value as [NSNumber]: .array(value.map { .number($0.doubleValue) })
+            default: nil
+        }
+    }
+
+    private static func propertyListValue(_ value: NyoraJSONValue) -> Any? {
+        switch value {
+            case let .string(value): value
+            case let .number(value): value
+            case let .boolean(value): value
+            case let .array(value): value.compactMap(propertyListValue)
+            case let .object(value): value.mapValues(propertyListValue)
+            case .null: nil
         }
     }
 }

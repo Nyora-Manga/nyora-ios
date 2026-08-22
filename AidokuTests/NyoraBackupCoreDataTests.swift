@@ -45,6 +45,99 @@ struct NyoraBackupCoreDataTests {
         #expect(throws: Never.self) { try NyoraBackupCodec.encode(result) }
     }
 
+    @Test("Source state and explicitly portable preferences round-trip through Core Data")
+    func sourceAndPreferenceState() async throws {
+        let harness = try await Harness()
+        try await harness.seedPortableGraph(categoryTitle: "Shelf")
+        harness.portableState.state = .init(
+            sources: [.init(
+                id: sourceID,
+                catalogueRevision: "catalogue-7",
+                installed: true,
+                pinned: true,
+                preferences: ["languages": .array([.string("en")])],
+                updatedAt: timestamp
+            )],
+            preferences: [.init(key: "browse.languages", value: .array([.string("en")]), updatedAt: timestamp)]
+        )
+
+        let exported = try await harness.repository.export(archiveID: archiveID, observedAt: timestamp)
+        #expect(exported.snapshot.sources.single?.catalogueRevision == "catalogue-7")
+        #expect(exported.snapshot.sources.single?.installed == true)
+        #expect(exported.snapshot.sources.single?.pinned == true)
+        #expect(exported.snapshot.sources.single?.preferences["languages"] == .array([.string("en")]))
+        #expect(exported.snapshot.preferences.single?.key == "browse.languages")
+
+        var replacement = exported.snapshot
+        replacement.sources[0].pinned = false
+        replacement.sources[0].preferences = ["languages": .array([.string("ja")])]
+        replacement.preferences[0].value = .array([.string("ja")])
+        _ = try await harness.repository.apply(
+            bytes: NyoraBackupCodec.encode(replacement),
+            mode: .replace,
+            observedAt: newerTimestamp
+        )
+
+        #expect(harness.portableState.publicationCount == 1)
+        #expect(harness.portableState.state.sources.single?.pinned == false)
+        #expect(harness.portableState.state.preferences.single?.value == .array([.string("ja")]))
+        let projected = try await harness.repository.project(archiveID: secondArchiveID, createdAt: newerTimestamp)
+        #expect(projected.sources.single?.preferences == replacement.sources.single?.preferences)
+        #expect(projected.preferences == replacement.preferences)
+    }
+
+    @Test("First export persists category identity and timestamps and then stays byte-stable")
+    func exportBackfillsDurableMetadata() async throws {
+        let harness = try await Harness()
+        try await harness.seedPortableGraph(categoryTitle: "Shelf")
+        try await harness.clearPortableMetadata()
+
+        let first = try await harness.repository.export(archiveID: archiveID, observedAt: timestamp)
+        let persistedID = try #require(first.snapshot.categories.single?.id)
+        #expect(UUID(uuidString: persistedID) != nil)
+        #expect(first.snapshot.categories.single?.updatedAt == timestamp)
+        #expect(first.snapshot.manga.single?.updatedAt == timestamp)
+        #expect(first.snapshot.chapters.single?.updatedAt == timestamp)
+        #expect(first.snapshot.library.single?.updatedAt == timestamp)
+        #expect(first.snapshot.history.single?.updatedAt == timestamp)
+        #expect(first.snapshot.tracking.single?.updatedAt == timestamp)
+
+        let second = try await harness.repository.export(archiveID: secondArchiveID, observedAt: newerTimestamp)
+        #expect(second.snapshot.categories.single?.id == persistedID)
+        #expect(second.bytes == first.bytes)
+        #expect(try await harness.persistedCategoryPortableID() == persistedID)
+    }
+
+    @Test("Replace hides absent portable rows without losing device-only metadata")
+    func replaceVisibilityPreservesMetadata() async throws {
+        let harness = try await Harness()
+        try await harness.seedPortableGraph(categoryTitle: "Shelf")
+        let deviceDate = try #require(NyoraBackupDate.parse("2025-01-02T03:04:05.000Z"))
+        try await harness.attachDeviceOnlyMetadata(date: deviceDate)
+        var replacement = try snapshot()
+        replacement.categories = []
+        replacement.library = []
+        replacement.history = []
+
+        _ = try await harness.repository.apply(
+            bytes: NyoraBackupCodec.encode(replacement),
+            mode: .replace,
+            observedAt: newerTimestamp
+        )
+
+        let visibility = try await harness.visibilityAndMetadata()
+        #expect(visibility.rawCategories == 1)
+        #expect(visibility.visibleCategories == 0)
+        #expect(visibility.rawLibrary == 1)
+        #expect(visibility.visibleLibrary == 0)
+        #expect(visibility.rawHistory == 1)
+        #expect(visibility.visibleHistory == 0)
+        #expect(visibility.lastOpened == deviceDate)
+        #expect(visibility.lastUpdated == deviceDate)
+        #expect(visibility.readingSessions == 1)
+        #expect(visibility.excludedLibraryMatchesVisible == false)
+    }
+
     @Test("Durable archive, baseline, and collision-safe maps survive repository restart")
     func durableStateSurvivesRestart() async throws {
         let harness = try await Harness()
@@ -239,10 +332,21 @@ private final class RecordingSyncBarrier: NyoraBackupSyncBarrier, @unchecked Sen
     func scheduleReconciliation() { reconciliationCount += 1 }
 }
 
+private final class RecordingPortableState: NyoraBackupPortableStateSink, @unchecked Sendable {
+    var state = NyoraPortableApplicationState()
+    var publicationCount = 0
+    func snapshot(observedAt: String) -> NyoraPortableApplicationState { state }
+    func publish(_ state: NyoraPortableApplicationState) {
+        self.state = state
+        publicationCount += 1
+    }
+}
+
 private final class Harness: @unchecked Sendable {
     let container: NSPersistentContainer
     let bookmarks = RecordingBookmarks()
     let sync = RecordingSyncBarrier()
+    let portableState = RecordingPortableState()
     let repository: NyoraCoreDataBackupRepository
 
     init(save: @escaping NyoraCoreDataBackupRepository.Save = { try $0.save() }) async throws {
@@ -274,6 +378,7 @@ private final class Harness: @unchecked Sendable {
         repository = NyoraCoreDataBackupRepository(
             container: container,
             bookmarkSink: bookmarks,
+            portableStateSink: portableState,
             syncBarrier: sync,
             save: save
         )
@@ -349,6 +454,87 @@ private final class Harness: @unchecked Sendable {
             filterGroup.setValue(secondCategoryID, forKey: "nyoraPortableID")
             filterGroup.setValue(try #require(NyoraBackupDate.parse(timestamp)), forKey: "nyoraUpdatedAt")
             try context.save()
+        }
+    }
+
+    func clearPortableMetadata() async throws {
+        try await container.performBackgroundTask { context in
+            for entity in ["Category", "Manga", "Chapter", "LibraryManga", "History", "Track"] {
+                for object in try context.fetch(NSFetchRequest<NSManagedObject>(entityName: entity)) {
+                    if object.entity.attributesByName["nyoraPortableID"] != nil {
+                        object.setValue(nil, forKey: "nyoraPortableID")
+                    }
+                    if object.entity.attributesByName["nyoraUpdatedAt"] != nil {
+                        object.setValue(nil, forKey: "nyoraUpdatedAt")
+                    }
+                }
+            }
+            try context.save()
+        }
+    }
+
+    func persistedCategoryPortableID() async throws -> String? {
+        try await container.performBackgroundTask { context in
+            try context.fetch(CategoryObject.fetchRequest()).first?.value(forKey: "nyoraPortableID") as? String
+        }
+    }
+
+    func attachDeviceOnlyMetadata(date: Date) async throws {
+        try await container.performBackgroundTask { context in
+            let library = try #require(context.fetch(LibraryMangaObject.fetchRequest()).first)
+            library.lastOpened = date
+            library.lastUpdated = date
+            let history = try #require(context.fetch(HistoryObject.fetchRequest()).first)
+            let session = ReadingSessionObject(context: context)
+            session.startDate = date
+            session.endDate = date
+            session.pagesRead = 1
+            session.history = history
+            try context.save()
+        }
+    }
+
+    struct VisibilityResult: @unchecked Sendable {
+        let rawCategories: Int
+        let visibleCategories: Int
+        let rawLibrary: Int
+        let visibleLibrary: Int
+        let rawHistory: Int
+        let visibleHistory: Int
+        let lastOpened: Date
+        let lastUpdated: Date
+        let readingSessions: Int
+        let excludedLibraryMatchesVisible: Bool
+    }
+
+    func visibilityAndMetadata() async throws -> VisibilityResult {
+        try await container.performBackgroundTask { context in
+            let categoryRequest = CategoryObject.fetchRequest()
+            let rawCategories = try context.count(for: categoryRequest)
+            categoryRequest.predicate = NyoraCoreDataVisibility.visiblePredicate
+            let visibleCategories = try context.count(for: categoryRequest)
+            let libraryRequest = LibraryMangaObject.fetchRequest()
+            let rawLibrary = try context.count(for: libraryRequest)
+            libraryRequest.predicate = NyoraCoreDataVisibility.visiblePredicate
+            let visibleLibrary = try context.count(for: libraryRequest)
+            let historyRequest = HistoryObject.fetchRequest()
+            let rawHistory = try context.count(for: historyRequest)
+            historyRequest.predicate = NyoraCoreDataVisibility.visiblePredicate
+            let visibleHistory = try context.count(for: historyRequest)
+            let library = try #require(try context.fetch(LibraryMangaObject.fetchRequest()).first)
+            let history = try #require(try context.fetch(HistoryObject.fetchRequest()).first)
+            return VisibilityResult(
+                rawCategories: rawCategories,
+                visibleCategories: visibleCategories,
+                rawLibrary: rawLibrary,
+                visibleLibrary: visibleLibrary,
+                rawHistory: rawHistory,
+                visibleHistory: visibleHistory,
+                lastOpened: library.lastOpened,
+                lastUpdated: library.lastUpdated,
+                readingSessions: history.sessions?.count ?? 0,
+                excludedLibraryMatchesVisible: NyoraCoreDataVisibility.visiblePredicate.evaluate(with: library)
+            )
         }
     }
 

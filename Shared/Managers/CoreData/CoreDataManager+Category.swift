@@ -10,14 +10,16 @@ import CoreData
 extension CoreDataManager {
     /// Remove all category objects.
     func clearCategories(context: NSManagedObjectContext? = nil) {
-        clear(request: CategoryObject.fetchRequest(), context: context)
+        let request = CategoryObject.fetchRequest()
+        request.predicate = NyoraCoreDataVisibility.visiblePredicate
+        clear(request: request, context: context)
     }
 
     /// Get category object with title.
     func getCategory(title: String, context: NSManagedObjectContext? = nil) -> CategoryObject? {
         let context = context ?? self.context
         let request = CategoryObject.fetchRequest()
-        request.predicate = NSPredicate(format: "title == %@", title)
+        request.predicate = NyoraCoreDataVisibility.combining(NSPredicate(format: "title == %@", title))
         request.fetchLimit = 1
         return (try? context.fetch(request))?.first
     }
@@ -27,7 +29,11 @@ extension CoreDataManager {
         let context = context ?? self.context
         let request = CategoryObject.fetchRequest()
         if groupsOnly {
-            request.predicate = NSPredicate(format: "group == %@", NSNumber(value: true))
+            request.predicate = NyoraCoreDataVisibility.combining(
+                NSPredicate(format: "group == %@", NSNumber(value: true))
+            )
+        } else {
+            request.predicate = NyoraCoreDataVisibility.visiblePredicate
         }
         if sorted {
             request.sortDescriptors = [
@@ -74,7 +80,7 @@ extension CoreDataManager {
     func hasCategory(title: String, context: NSManagedObjectContext? = nil) -> Bool {
         let context = context ?? self.context
         let request = CategoryObject.fetchRequest()
-        request.predicate = NSPredicate(format: "title == %@", title)
+        request.predicate = NyoraCoreDataVisibility.combining(NSPredicate(format: "title == %@", title))
         request.fetchLimit = 1
         return (try? context.count(for: request)) ?? 0 > 0
     }
@@ -85,7 +91,9 @@ extension CoreDataManager {
         let context = context ?? self.context
 
         let request = CategoryObject.fetchRequest()
-        request.predicate = NSPredicate(format: "group == %@", NSNumber(value: group))
+        request.predicate = NyoraCoreDataVisibility.combining(
+            NSPredicate(format: "group == %@", NSNumber(value: group))
+        )
         request.sortDescriptors = [NSSortDescriptor(key: "sort", ascending: false)]
         request.fetchLimit = 1
         let lastCategoryIndex = (try? context.fetch(request))?.first?.sort ?? -1

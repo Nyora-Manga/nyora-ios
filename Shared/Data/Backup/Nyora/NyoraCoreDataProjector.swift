@@ -110,7 +110,7 @@ struct NyoraCoreDataProjector {
 
         var library: [NyoraBackupLibrary] = []
         var usedCategoryIDs = Set<String>()
-        for object in try fetch("LibraryManga", in: context) {
+        for object in try fetch("LibraryManga", in: context) where !bool("nyoraBackupExcluded", on: object) {
             guard
                 let mangaObject = object.value(forKey: "manga") as? NSManagedObject,
                 let mangaID = mangaIDs[mangaObject.objectID]
@@ -194,6 +194,7 @@ struct NyoraCoreDataProjector {
         }.sorted { $0.id < $1.id }
 
         var sourceDates: [String: String] = [:]
+        var sourceRevisions: [String: String] = [:]
         for row in manga {
             sourceDates[row.sourceID] = max(sourceDates[row.sourceID] ?? createdAt, row.updatedAt)
         }
@@ -201,10 +202,49 @@ struct NyoraCoreDataProjector {
             let id = string("id", on: object)
             guard isPortableSource(id) else { continue }
             sourceDates[id] = max(sourceDates[id] ?? createdAt, timestamp("nyoraUpdatedAt", on: object, fallback: createdAt))
+            sourceRevisions[id] = optionalString("apiVersion", on: object) ?? ""
         }
-        let sources = sourceDates.keys.sorted().map { id in
-            NyoraBackupSource(id: id, catalogueRevision: "", updatedAt: sourceDates[id] ?? createdAt)
+        var materializedSources: [String: NyoraBackupSource] = [:]
+        for object in try fetch("NyoraPortableSourceState", in: context) {
+            guard let id = optionalString("id", on: object), isPortableSource(id),
+                  let preferencesData = object.value(forKey: "preferencesBytes") as? Data,
+                  let preferences = try? JSONDecoder().decode([String: NyoraJSONValue].self, from: preferencesData)
+            else { continue }
+            materializedSources[id] = .init(
+                id: id,
+                catalogueRevision: optionalString("catalogueRevision", on: object) ?? "",
+                installed: bool("installed", on: object),
+                pinned: bool("pinned", on: object),
+                preferences: preferences,
+                updatedAt: timestamp("updatedAt", on: object, fallback: sourceDates[id] ?? createdAt),
+                deletedAt: timestampIfPresent("deletedAt", on: object)
+            )
         }
+        let sourceIDs = Set(sourceDates.keys).union(materializedSources.keys)
+        let sources = sourceIDs.sorted().map { id in
+            if var state = materializedSources[id] {
+                if state.catalogueRevision.isEmpty { state.catalogueRevision = sourceRevisions[id] ?? "" }
+                return state
+            }
+            return NyoraBackupSource(
+                id: id,
+                catalogueRevision: sourceRevisions[id] ?? "",
+                installed: sourceRevisions[id] != nil,
+                updatedAt: sourceDates[id] ?? createdAt
+            )
+        }
+        let preferences = try fetch("NyoraPortablePreference", in: context).compactMap { object -> NyoraBackupPreference? in
+            guard let key = optionalString("key", on: object),
+                  let valueData = object.value(forKey: "valueBytes") as? Data,
+                  let value = try? JSONDecoder().decode(NyoraJSONValue.self, from: valueData)
+            else { return nil }
+            return .init(
+                key: key,
+                value: value,
+                updatedAt: timestamp("updatedAt", on: object, fallback: createdAt),
+                deletedAt: timestampIfPresent("deletedAt", on: object)
+            )
+        }.sorted { $0.id < $1.id }
 
         return NyoraBackupSnapshot(
             archiveID: archiveID,
@@ -213,6 +253,7 @@ struct NyoraCoreDataProjector {
             platform: "ios",
             sources: sources,
             categories: categories,
+            preferences: preferences,
             manga: manga,
             chapters: chapters,
             library: library,

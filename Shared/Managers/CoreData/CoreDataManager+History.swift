@@ -11,7 +11,9 @@ extension CoreDataManager {
 
     /// Remove all history objects.
     func clearHistory(context: NSManagedObjectContext? = nil) {
-        clear(request: HistoryObject.fetchRequest(), context: context)
+        let request = HistoryObject.fetchRequest()
+        request.predicate = NyoraCoreDataVisibility.visiblePredicate
+        clear(request: request, context: context)
     }
 
     /// Remove all history objects from manga not in library
@@ -42,13 +44,15 @@ extension CoreDataManager {
             excludePredicate = NSCompoundPredicate(notPredicateWithSubpredicate: orPredicate)
         }
 
-        request.predicate = excludePredicate
+        request.predicate = NyoraCoreDataVisibility.combining(excludePredicate)
         clear(request: request, context: context)
     }
 
     /// Gets all history objects.
     func getHistory(context: NSManagedObjectContext? = nil) -> [HistoryObject] {
-        (try? (context ?? self.context).fetch(HistoryObject.fetchRequest())) ?? []
+        let request = HistoryObject.fetchRequest()
+        request.predicate = NyoraCoreDataVisibility.visiblePredicate
+        return (try? (context ?? self.context).fetch(request)) ?? []
     }
 
     /// Get history objects for a source.
@@ -58,7 +62,7 @@ extension CoreDataManager {
     ) -> [HistoryObject] {
         let context = context ?? self.context
         let request = HistoryObject.fetchRequest()
-        request.predicate = NSPredicate(format: "sourceId == %@", sourceId)
+        request.predicate = NyoraCoreDataVisibility.combining(NSPredicate(format: "sourceId == %@", sourceId))
         return (try? context.fetch(request)) ?? []
     }
 
@@ -71,10 +75,10 @@ extension CoreDataManager {
     ) -> HistoryObject? {
         let context = context ?? self.context
         let request = HistoryObject.fetchRequest()
-        request.predicate = NSPredicate(
+        request.predicate = NyoraCoreDataVisibility.combining(NSPredicate(
             format: "chapterId == %@ AND mangaId == %@ AND sourceId == %@",
             chapterId, mangaId, sourceId
-        )
+        ))
         request.fetchLimit = 1
         return (try? context.fetch(request))?.first
     }
@@ -82,6 +86,7 @@ extension CoreDataManager {
     /// Gets sorted history objects.
     func getRecentHistory(limit: Int, offset: Int, context: NSManagedObjectContext? = nil) -> [HistoryObject] {
         let request = HistoryObject.fetchRequest()
+        request.predicate = NyoraCoreDataVisibility.visiblePredicate
         request.sortDescriptors = [NSSortDescriptor(key: "dateRead", ascending: false)]
         request.fetchLimit = limit
         request.fetchOffset = offset
@@ -97,10 +102,10 @@ extension CoreDataManager {
     ) -> Bool {
         let context = context ?? self.context
         let request = HistoryObject.fetchRequest()
-        request.predicate = NSPredicate(
+        request.predicate = NyoraCoreDataVisibility.combining(NSPredicate(
             format: "chapterId == %@ AND mangaId == %@ AND sourceId == %@",
             chapterId, mangaId, sourceId
-        )
+        ))
         request.fetchLimit = 1
         return (try? context.count(for: request)) ?? 0 > 0
     }
@@ -113,10 +118,10 @@ extension CoreDataManager {
     ) -> Bool {
         let context = context ?? self.context
         let request = HistoryObject.fetchRequest()
-        request.predicate = NSPredicate(
+        request.predicate = NyoraCoreDataVisibility.combining(NSPredicate(
             format: "mangaId == %@ AND sourceId == %@",
             mangaId, sourceId
-        )
+        ))
         request.fetchLimit = 1
         return (try? context.count(for: request)) ?? 0 > 0
     }
@@ -185,7 +190,18 @@ extension CoreDataManager {
         ) {
             return historyObject
         }
-        let historyObject = HistoryObject(context: context ?? self.context)
+        let targetContext = context ?? self.context
+        let hiddenRequest = HistoryObject.fetchRequest()
+        hiddenRequest.predicate = NSPredicate(
+            format: "chapterId == %@ AND mangaId == %@ AND sourceId == %@ AND nyoraBackupExcluded == YES",
+            chapterId, mangaId, sourceId
+        )
+        hiddenRequest.fetchLimit = 1
+        if let hidden = try? targetContext.fetch(hiddenRequest).first {
+            hidden.setValue(false, forKey: "nyoraBackupExcluded")
+            return hidden
+        }
+        let historyObject = HistoryObject(context: targetContext)
         historyObject.sourceId = sourceId
         historyObject.mangaId = mangaId
         historyObject.chapterId = chapterId
@@ -208,10 +224,10 @@ extension CoreDataManager {
     ) -> [HistoryObject] {
         let context = context ?? self.context
         let request = HistoryObject.fetchRequest()
-        request.predicate = NSPredicate(
+        request.predicate = NyoraCoreDataVisibility.combining(NSPredicate(
             format: "mangaId == %@ AND sourceId == %@",
             mangaId, sourceId
-        )
+        ))
         return (try? context.fetch(request)) ?? []
     }
 
@@ -362,10 +378,10 @@ extension CoreDataManager {
     ) -> Date? {
         let context = context ?? self.context
         let request = HistoryObject.fetchRequest()
-        request.predicate = NSPredicate(
+        request.predicate = NyoraCoreDataVisibility.combining(NSPredicate(
             format: "mangaId == %@ AND sourceId == %@ AND completed == true",
             mangaId, sourceId
-        )
+        ))
         request.fetchLimit = 1
         request.sortDescriptors = [NSSortDescriptor(key: "dateRead", ascending: true)]
         let result = (try? context.fetch(request))?.first
@@ -380,10 +396,10 @@ extension CoreDataManager {
     ) -> Float? {
         let context = context ?? self.context
         let request = HistoryObject.fetchRequest()
-        request.predicate = NSPredicate(
+        request.predicate = NyoraCoreDataVisibility.combining(NSPredicate(
             format: "mangaId == %@ AND sourceId == %@ AND completed == true",
             mangaId, sourceId
-        )
+        ))
         request.fetchLimit = 1
 
         let uniqueKey = "\(sourceId).\(mangaId)"

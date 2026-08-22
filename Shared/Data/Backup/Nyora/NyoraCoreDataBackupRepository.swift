@@ -1,6 +1,36 @@
 import CoreData
 import Foundation
 
+struct NyoraPortableApplicationState: Equatable, Sendable {
+    var sources: [NyoraBackupSource]
+    var preferences: [NyoraBackupPreference]
+
+    init(sources: [NyoraBackupSource] = [], preferences: [NyoraBackupPreference] = []) {
+        self.sources = sources
+        self.preferences = preferences
+    }
+}
+
+protocol NyoraBackupPortableStateSink: AnyObject, Sendable {
+    func snapshot(observedAt: String) -> NyoraPortableApplicationState
+    func publish(_ state: NyoraPortableApplicationState)
+}
+
+final class NyoraNoopPortableStateSink: NyoraBackupPortableStateSink, @unchecked Sendable {
+    static let shared = NyoraNoopPortableStateSink()
+    func snapshot(observedAt: String) -> NyoraPortableApplicationState { .init() }
+    func publish(_ state: NyoraPortableApplicationState) {}
+}
+
+enum NyoraCoreDataVisibility {
+    static let visiblePredicate = NSPredicate(format: "nyoraBackupExcluded == NO")
+
+    static func combining(_ predicate: NSPredicate?) -> NSPredicate {
+        guard let predicate else { return visiblePredicate }
+        return NSCompoundPredicate(andPredicateWithSubpredicates: [visiblePredicate, predicate])
+    }
+}
+
 struct NyoraCoreDataBackupRepository {
     typealias Save = (NSManagedObjectContext) throws -> Void
 
@@ -17,17 +47,20 @@ struct NyoraCoreDataBackupRepository {
 
     private let container: NSPersistentContainer
     private let bookmarkSink: NyoraBackupBookmarkSink
+    private let portableStateSink: NyoraBackupPortableStateSink
     private let syncBarrier: NyoraBackupSyncBarrier
     private let save: Save
 
     init(
         container: NSPersistentContainer,
         bookmarkSink: NyoraBackupBookmarkSink,
+        portableStateSink: NyoraBackupPortableStateSink = NyoraNoopPortableStateSink.shared,
         syncBarrier: NyoraBackupSyncBarrier,
         save: @escaping Save = { try $0.save() }
     ) {
         self.container = container
         self.bookmarkSink = bookmarkSink
+        self.portableStateSink = portableStateSink
         self.syncBarrier = syncBarrier
         self.save = save
     }
@@ -90,7 +123,7 @@ struct NyoraCoreDataBackupRepository {
         let incoming = try NyoraBackupCodec.decode(bytes)
         syncBarrier.enter()
         do {
-            let result: (NyoraRestorePlan, [NyoraBackupBookmark]) = try await container.performBackgroundTask { context in
+            let result: (NyoraRestorePlan, [NyoraBackupBookmark], NyoraPortableApplicationState) = try await container.performBackgroundTask { context in
                 do {
                     let projector = NyoraCoreDataProjector(bookmarkSink: bookmarkSink)
                     let live = try projector.project(context: context, archiveID: incoming.archiveID, createdAt: observedAt)
@@ -129,13 +162,14 @@ struct NyoraCoreDataBackupRepository {
                     )
                     syncBarrier.observeMutation(in: context)
                     try save(context)
-                    return (plan, materialized.bookmarks)
+                    return (plan, materialized.bookmarks, materialized.portableState)
                 } catch {
                     context.rollback()
                     throw error
                 }
             }
             bookmarkSink.publish(result.1)
+            portableStateSink.publish(result.2)
             syncBarrier.exit(committed: true)
             syncBarrier.scheduleReconciliation()
             return result.0
@@ -146,7 +180,9 @@ struct NyoraCoreDataBackupRepository {
     }
 
     func export(archiveID: String, observedAt: String) async throws -> Export {
-        try await container.performBackgroundTask { context in
+        let portableState = portableStateSink.snapshot(observedAt: observedAt)
+        return try await container.performBackgroundTask { context in
+            try prepareForExport(portableState: portableState, observedAt: observedAt, in: context)
             let live = try NyoraCoreDataProjector(bookmarkSink: bookmarkSink).project(
                 context: context,
                 archiveID: archiveID,
@@ -157,7 +193,7 @@ struct NyoraCoreDataBackupRepository {
                 try writeDurableState(
                     archiveBytes: bytes,
                     baseline: structuralProjection(live),
-                    categoryMap: [:],
+                    categoryMap: try categoryIdentityMap(in: context),
                     bookmarkMap: [:],
                     in: context
                 )
@@ -180,7 +216,7 @@ struct NyoraCoreDataBackupRepository {
             try writeDurableState(
                 archiveBytes: bytes,
                 baseline: structuralProjection(live),
-                categoryMap: stored.categoryMap,
+                categoryMap: try categoryIdentityMap(in: context),
                 bookmarkMap: stored.bookmarkMap,
                 in: context
             )
@@ -273,7 +309,6 @@ struct NyoraCoreDataBackupRepository {
 
     private func structuralProjection(_ snapshot: NyoraBackupSnapshot) -> NyoraBackupSnapshot {
         var result = snapshot
-        result.sources = result.sources.map { var row = $0; row.preferences = [:]; return row }
         result.manga = result.manga.map {
             var row = $0
             row.description = nil
@@ -318,5 +353,120 @@ struct NyoraCoreDataBackupRepository {
             object.setValue(portableID, forKey: "portableID")
             object.setValue(localID, forKey: "localID")
         }
+    }
+
+    private func prepareForExport(
+        portableState: NyoraPortableApplicationState,
+        observedAt: String,
+        in context: NSManagedObjectContext
+    ) throws {
+        let observedDate = NyoraBackupDate.parse(observedAt) ?? Date(timeIntervalSince1970: 0)
+        for entity in ["Category", "Manga", "Chapter", "LibraryManga", "History", "Track", "Source"] {
+            for object in try context.fetch(NSFetchRequest<NSManagedObject>(entityName: entity)) {
+                if entity == "Category", (object.value(forKey: "group") as? NSNumber)?.boolValue == true { continue }
+                if entity == "LibraryManga",
+                   let manga = object.value(forKey: "manga") as? NSManagedObject,
+                   ((manga.value(forKey: "sourceId") as? String)?.hasPrefix("data:") != true) {
+                    continue
+                }
+                if entity != "Category", entity != "LibraryManga" {
+                    let sourceKey = object.entity.attributesByName["sourceId"] == nil ? "id" : "sourceId"
+                    guard let sourceID = object.value(forKey: sourceKey) as? String,
+                          sourceID.hasPrefix("data:") else { continue }
+                }
+                if object.entity.attributesByName["nyoraUpdatedAt"] != nil,
+                   object.value(forKey: "nyoraUpdatedAt") == nil {
+                    object.setValue(observedDate, forKey: "nyoraUpdatedAt")
+                }
+                if entity == "Category", object.value(forKey: "nyoraPortableID") == nil {
+                    object.setValue(UUID().uuidString.lowercased(), forKey: "nyoraPortableID")
+                }
+            }
+        }
+        try materializePortableState(portableState, in: context)
+    }
+
+    private func materializePortableState(
+        _ state: NyoraPortableApplicationState,
+        in context: NSManagedObjectContext
+    ) throws {
+        for row in state.sources where row.id.hasPrefix("data:") {
+            let object = try object(entity: "NyoraPortableSourceState", key: "id", value: row.id, in: context)
+            let previousPreferences = (object.value(forKey: "preferencesBytes") as? Data)
+                .flatMap { try? JSONDecoder().decode([String: NyoraJSONValue].self, from: $0) }
+            let unchanged = object.value(forKey: "id") as? String == row.id
+                && object.value(forKey: "catalogueRevision") as? String == row.catalogueRevision
+                && (object.value(forKey: "installed") as? NSNumber)?.boolValue == row.installed
+                && (object.value(forKey: "pinned") as? NSNumber)?.boolValue == row.pinned
+                && previousPreferences == row.preferences
+                && (object.value(forKey: "deletedAt") as? Date).map(NyoraBackupDate.string) == row.deletedAt
+            let updatedAt = unchanged
+                ? (object.value(forKey: "updatedAt") as? Date ?? NyoraBackupDate.parse(row.updatedAt))
+                : NyoraBackupDate.parse(row.updatedAt)
+            object.setValue(row.id, forKey: "id")
+            object.setValue(row.catalogueRevision, forKey: "catalogueRevision")
+            object.setValue(row.installed, forKey: "installed")
+            object.setValue(row.pinned, forKey: "pinned")
+            object.setValue(try JSONEncoder().encode(row.preferences), forKey: "preferencesBytes")
+            object.setValue(updatedAt, forKey: "updatedAt")
+            object.setValue(row.deletedAt.flatMap(NyoraBackupDate.parse), forKey: "deletedAt")
+        }
+        try replacePortableRows(
+            entity: "NyoraPortablePreference",
+            ids: Set(state.preferences.map(\.id)),
+            in: context
+        )
+        for row in state.preferences {
+            let object = try object(entity: "NyoraPortablePreference", key: "key", value: row.id, in: context)
+            let previousValue = (object.value(forKey: "valueBytes") as? Data)
+                .flatMap { try? JSONDecoder().decode(NyoraJSONValue.self, from: $0) }
+            let unchanged = object.value(forKey: "key") as? String == row.id
+                && previousValue == row.value
+                && (object.value(forKey: "deletedAt") as? Date).map(NyoraBackupDate.string) == row.deletedAt
+            let updatedAt = unchanged
+                ? (object.value(forKey: "updatedAt") as? Date ?? NyoraBackupDate.parse(row.updatedAt))
+                : NyoraBackupDate.parse(row.updatedAt)
+            object.setValue(row.id, forKey: "key")
+            object.setValue(try JSONEncoder().encode(row.value), forKey: "valueBytes")
+            object.setValue(updatedAt, forKey: "updatedAt")
+            object.setValue(row.deletedAt.flatMap(NyoraBackupDate.parse), forKey: "deletedAt")
+        }
+    }
+
+    private func replacePortableRows(
+        entity: String,
+        ids: Set<String>,
+        in context: NSManagedObjectContext
+    ) throws {
+        let key = entity == "NyoraPortablePreference" ? "key" : "id"
+        for object in try context.fetch(NSFetchRequest<NSManagedObject>(entityName: entity)) {
+            guard let id = object.value(forKey: key) as? String else { continue }
+            if !ids.contains(id) { context.delete(object) }
+        }
+    }
+
+    private func object(
+        entity: String,
+        key: String,
+        value: String,
+        in context: NSManagedObjectContext
+    ) throws -> NSManagedObject {
+        let request = NSFetchRequest<NSManagedObject>(entityName: entity)
+        request.predicate = NSPredicate(format: "%K == %@", key, value)
+        request.fetchLimit = 1
+        return try context.fetch(request).first
+            ?? NSEntityDescription.insertNewObject(forEntityName: entity, into: context)
+    }
+
+    private func categoryIdentityMap(in context: NSManagedObjectContext) throws -> [String: String] {
+        var result: [String: String] = [:]
+        for object in try context.fetch(NSFetchRequest<NSManagedObject>(entityName: "Category")) {
+            guard (object.value(forKey: "group") as? NSNumber)?.boolValue != true,
+                  let portableID = object.value(forKey: "nyoraPortableID") as? String,
+                  !portableID.isEmpty else { continue }
+            if object.objectID.isTemporaryID { try context.obtainPermanentIDs(for: [object]) }
+            result[portableID] = object.objectID.uriRepresentation().absoluteString
+        }
+        return result
     }
 }

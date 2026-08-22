@@ -12,14 +12,16 @@ extension CoreDataManager {
 
     /// Remove all library manga objects.
     func clearLibrary(context: NSManagedObjectContext? = nil) {
-        clear(request: LibraryMangaObject.fetchRequest(), context: context)
+        let request = LibraryMangaObject.fetchRequest()
+        request.predicate = NyoraCoreDataVisibility.visiblePredicate
+        clear(request: request, context: context)
     }
 
     /// Get library objects from a particular source.
     func getLibraryManga(sourceId: String, context: NSManagedObjectContext? = nil) -> [LibraryMangaObject] {
         let context = context ?? self.context
         let request = LibraryMangaObject.fetchRequest()
-        request.predicate = NSPredicate(format: "manga.sourceId == %@", sourceId)
+        request.predicate = NyoraCoreDataVisibility.combining(NSPredicate(format: "manga.sourceId == %@", sourceId))
         return (try? context.fetch(request)) ?? []
     }
 
@@ -27,7 +29,9 @@ extension CoreDataManager {
     func getLibraryManga(sourceId: String, mangaId: String, context: NSManagedObjectContext? = nil) -> LibraryMangaObject? {
         let context = context ?? self.context
         let request = LibraryMangaObject.fetchRequest()
-        request.predicate = NSPredicate(format: "manga.sourceId == %@ AND manga.id == %@", sourceId, mangaId)
+        request.predicate = NyoraCoreDataVisibility.combining(
+            NSPredicate(format: "manga.sourceId == %@ AND manga.id == %@", sourceId, mangaId)
+        )
         request.fetchLimit = 1
         return (try? context.fetch(request))?.first
     }
@@ -37,9 +41,11 @@ extension CoreDataManager {
         let context = context ?? self.context
         let request = LibraryMangaObject.fetchRequest()
         if let category = category {
-            request.predicate = NSPredicate(format: "manga != nil AND any categories.title = %@", category)
+            request.predicate = NyoraCoreDataVisibility.combining(
+                NSPredicate(format: "manga != nil AND any categories.title = %@", category)
+            )
         } else {
-            request.predicate = NSPredicate(format: "manga != nil")
+            request.predicate = NyoraCoreDataVisibility.combining(NSPredicate(format: "manga != nil"))
         }
         return (try? context.fetch(request)) ?? []
     }
@@ -52,7 +58,9 @@ extension CoreDataManager {
     ) -> Bool {
         let context = context ?? self.context
         let request = LibraryMangaObject.fetchRequest()
-        request.predicate = NSPredicate(format: "manga.sourceId == %@ AND manga.id == %@", sourceId, mangaId)
+        request.predicate = NyoraCoreDataVisibility.combining(
+            NSPredicate(format: "manga.sourceId == %@ AND manga.id == %@", sourceId, mangaId)
+        )
         request.fetchLimit = 1
         return (try? context.count(for: request)) ?? 0 > 0
     }
@@ -61,7 +69,9 @@ extension CoreDataManager {
     func setOpened(sourceId: String, mangaId: String) async {
         await container.performBackgroundTask { context in
             let request = LibraryMangaObject.fetchRequest()
-            request.predicate = NSPredicate(format: "manga.sourceId == %@ AND manga.id == %@", sourceId, mangaId)
+            request.predicate = NyoraCoreDataVisibility.combining(
+                NSPredicate(format: "manga.sourceId == %@ AND manga.id == %@", sourceId, mangaId)
+            )
             request.fetchLimit = 1
             do {
                 if let object = (try context.fetch(request)).first {
@@ -77,7 +87,9 @@ extension CoreDataManager {
     /// Set LibraryManga last read date to current date.
     func setRead(sourceId: String, mangaId: String, date: Date? = nil, context: NSManagedObjectContext? = nil) {
         let request = LibraryMangaObject.fetchRequest()
-        request.predicate = NSPredicate(format: "manga.sourceId == %@ AND manga.id == %@", sourceId, mangaId)
+        request.predicate = NyoraCoreDataVisibility.combining(
+            NSPredicate(format: "manga.sourceId == %@ AND manga.id == %@", sourceId, mangaId)
+        )
         request.fetchLimit = 1
         do {
             if let object = (try context?.fetch(request))?.first {

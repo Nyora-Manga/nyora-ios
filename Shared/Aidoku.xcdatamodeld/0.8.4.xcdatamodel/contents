@@ -55,6 +55,7 @@
         <attribute name="lastRead" optional="YES" attributeType="Date" usesScalarValueType="NO"/>
         <attribute name="lastUpdated" attributeType="Date" defaultDateTimeInterval="-978285600" usesScalarValueType="NO"/>
         <attribute name="lastUpdatedChapters" attributeType="Date" defaultDateTimeInterval="-978285600" usesScalarValueType="NO"/>
+        <attribute name="nyoraBackupExcluded" attributeType="Boolean" defaultValueString="NO" usesScalarValueType="YES"/>
         <attribute name="nyoraDeletedAt" optional="YES" attributeType="Date" usesScalarValueType="NO"/>
         <attribute name="nyoraUpdatedAt" optional="YES" attributeType="Date" usesScalarValueType="NO"/>
         <relationship name="categories" optional="YES" toMany="YES" deletionRule="Nullify" destinationEntity="Category" inverseName="libraryObjects" inverseEntity="Category"/>
@@ -124,6 +125,31 @@
         <attribute name="archiveBytes" optional="YES" attributeType="Binary"/>
         <attribute name="baselineBytes" optional="YES" attributeType="Binary"/>
     </entity>
+    <entity name="NyoraPortablePreference" representedClassName="NSManagedObject" syncable="YES">
+        <attribute name="deletedAt" optional="YES" attributeType="Date" usesScalarValueType="NO"/>
+        <attribute name="key" attributeType="String" defaultValueString=""/>
+        <attribute name="updatedAt" attributeType="Date" defaultDateTimeInterval="0" usesScalarValueType="NO"/>
+        <attribute name="valueBytes" optional="YES" attributeType="Binary"/>
+        <uniquenessConstraints>
+            <uniquenessConstraint>
+                <constraint value="key"/>
+            </uniquenessConstraint>
+        </uniquenessConstraints>
+    </entity>
+    <entity name="NyoraPortableSourceState" representedClassName="NSManagedObject" syncable="YES">
+        <attribute name="catalogueRevision" attributeType="String" defaultValueString=""/>
+        <attribute name="deletedAt" optional="YES" attributeType="Date" usesScalarValueType="NO"/>
+        <attribute name="id" attributeType="String" defaultValueString=""/>
+        <attribute name="installed" attributeType="Boolean" defaultValueString="NO" usesScalarValueType="YES"/>
+        <attribute name="pinned" attributeType="Boolean" defaultValueString="NO" usesScalarValueType="YES"/>
+        <attribute name="preferencesBytes" optional="YES" attributeType="Binary"/>
+        <attribute name="updatedAt" attributeType="Date" defaultDateTimeInterval="0" usesScalarValueType="NO"/>
+        <uniquenessConstraints>
+            <uniquenessConstraint>
+                <constraint value="id"/>
+            </uniquenessConstraint>
+        </uniquenessConstraints>
+    </entity>
     <entity name="ReadingSession" representedClassName="ReadingSessionObject" syncable="YES" codeGenerationType="class">
         <attribute name="endDate" attributeType="Date" defaultDateTimeInterval="-978285600" usesScalarValueType="NO"/>
         <attribute name="pagesRead" attributeType="Integer 16" defaultValueString="0" usesScalarValueType="YES"/>
@@ -163,6 +189,8 @@
         <memberEntity name="LocalFileInfo"/>
         <memberEntity name="NyoraBackupIdentity"/>
         <memberEntity name="NyoraBackupState"/>
+        <memberEntity name="NyoraPortablePreference"/>
+        <memberEntity name="NyoraPortableSourceState"/>
         <memberEntity name="ReadingSession"/>
     </configuration>
     <configuration name="Local">

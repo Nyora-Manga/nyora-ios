@@ -4,6 +4,7 @@ import Foundation
 struct NyoraCoreDataMaterializer {
     struct Result {
         let bookmarks: [NyoraBackupBookmark]
+        let portableState: NyoraPortableApplicationState
     }
 
     func materialize(
@@ -18,6 +19,7 @@ struct NyoraCoreDataMaterializer {
         let activeChapters = snapshot.chapters.filter { $0.deletedAt == nil && mangaRows[$0.mangaID] != nil }
         let chapterRows = Dictionary(uniqueKeysWithValues: activeChapters.map { ($0.id, $0) })
 
+        try materializePortableState(snapshot, in: context)
         let categories = try materializeCategories(snapshot.categories, in: context, categoryMap: &categoryMap)
         let manga = try materializeManga(portableManga, in: context)
         let chapters = try materializeChapters(
@@ -50,7 +52,13 @@ struct NyoraCoreDataMaterializer {
         for bookmark in bookmarks where bookmarkMap[bookmark.id] == nil {
             bookmarkMap[bookmark.id] = UUID().uuidString.lowercased()
         }
-        return Result(bookmarks: bookmarks)
+        return Result(
+            bookmarks: bookmarks,
+            portableState: .init(
+                sources: snapshot.sources.filter { $0.deletedAt == nil },
+                preferences: snapshot.preferences.filter { $0.deletedAt == nil }
+            )
+        )
     }
 
     private func materializeCategories(
@@ -196,11 +204,15 @@ struct NyoraCoreDataMaterializer {
         let activeMangaObjectIDs = Set(active.keys.compactMap { manga[$0]?.objectID })
         for object in existing {
             guard let parent = relationship("manga", on: object), string("sourceId", on: parent)?.hasPrefix("data:") == true else { continue }
-            if !activeMangaObjectIDs.contains(parent.objectID) { context.delete(object) }
+            if !activeMangaObjectIDs.contains(parent.objectID) {
+                set(true, for: "nyoraBackupExcluded", on: object)
+            }
         }
         for (mangaID, row) in active {
             guard let parent = manga[mangaID] else { continue }
             let object = byMangaID[parent.objectID] ?? insert("LibraryManga", in: context)
+            set(false, for: "nyoraBackupExcluded", on: object)
+            set(nil, for: "nyoraDeletedAt", on: object)
             set(parent, for: "manga", on: object)
             set(date(row.addedAt), for: "dateAdded", on: object)
             set(date(row.updatedAt), for: "nyoraUpdatedAt", on: object)
@@ -310,6 +322,65 @@ struct NyoraCoreDataMaterializer {
             set(row.score, for: "nyoraScore", on: object)
             set(date(row.updatedAt), for: "nyoraUpdatedAt", on: object)
         }
+    }
+
+    private func materializePortableState(
+        _ snapshot: NyoraBackupSnapshot,
+        in context: NSManagedObjectContext
+    ) throws {
+        try replaceRows(
+            entity: "NyoraPortableSourceState",
+            key: "id",
+            retaining: Set(snapshot.sources.map(\.id)),
+            in: context
+        )
+        for row in snapshot.sources where row.id.hasPrefix("data:") {
+            let object = try upsert(entity: "NyoraPortableSourceState", key: "id", value: row.id, in: context)
+            set(row.id, for: "id", on: object)
+            set(row.catalogueRevision, for: "catalogueRevision", on: object)
+            set(row.installed, for: "installed", on: object)
+            set(row.pinned, for: "pinned", on: object)
+            set(try JSONEncoder().encode(row.preferences), for: "preferencesBytes", on: object)
+            set(date(row.updatedAt), for: "updatedAt", on: object)
+            set(row.deletedAt.map(date), for: "deletedAt", on: object)
+        }
+        try replaceRows(
+            entity: "NyoraPortablePreference",
+            key: "key",
+            retaining: Set(snapshot.preferences.map(\.id)),
+            in: context
+        )
+        for row in snapshot.preferences {
+            let object = try upsert(entity: "NyoraPortablePreference", key: "key", value: row.id, in: context)
+            set(row.id, for: "key", on: object)
+            set(try JSONEncoder().encode(row.value), for: "valueBytes", on: object)
+            set(date(row.updatedAt), for: "updatedAt", on: object)
+            set(row.deletedAt.map(date), for: "deletedAt", on: object)
+        }
+    }
+
+    private func replaceRows(
+        entity: String,
+        key: String,
+        retaining ids: Set<String>,
+        in context: NSManagedObjectContext
+    ) throws {
+        for object in try fetch(entity, in: context) {
+            guard let id = string(key, on: object) else { continue }
+            if !ids.contains(id) { context.delete(object) }
+        }
+    }
+
+    private func upsert(
+        entity: String,
+        key: String,
+        value: String,
+        in context: NSManagedObjectContext
+    ) throws -> NSManagedObject {
+        let request = NSFetchRequest<NSManagedObject>(entityName: entity)
+        request.predicate = NSPredicate(format: "%K == %@", key, value)
+        request.fetchLimit = 1
+        return try context.fetch(request).first ?? insert(entity, in: context)
     }
 
     private func fetch(_ entityName: String, in context: NSManagedObjectContext) throws -> [NSManagedObject] {
