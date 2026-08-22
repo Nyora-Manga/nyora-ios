@@ -57,12 +57,17 @@ struct NyoraBackupIdentityTests {
         )
     }
 
-    @Test("Canonical chapter wire metadata is reversible on a fresh device")
-    func reversibleChapterWireMetadata() throws {
-        let value = NyoraSyncChapterWire.encode(contentKey: "/chapter/native-key", title: "Chapter 1")
-        #expect(NyoraSyncChapterWire.decode(value)?.contentKey == "/chapter/native-key")
-        #expect(NyoraSyncChapterWire.decode(value)?.title == "Chapter 1")
-        #expect(NyoraSyncChapterWire.decode("Legacy chapter title") == nil)
+    @Test("Manga metadata reversibly maps canonical chapters without replacing the readable title")
+    func reversibleChapterMangaMetadata() throws {
+        let chapterID = String(repeating: "a", count: 64)
+        let metadata = NyoraSyncMangaMetadata.mergingChapterKeys(
+            [chapterID: "/chapter/native-key"],
+            into: ["otherClient": ["retained": true]]
+        )
+
+        #expect(NyoraSyncMangaMetadata.chapterKey(chapterID: chapterID, metadata: metadata) == "/chapter/native-key")
+        #expect((metadata["otherClient"] as? [String: Bool])?["retained"] == true)
+        #expect(NyoraSyncMangaMetadata.chapterKey(chapterID: chapterID, metadata: "{}") == nil)
     }
 
     @Test("Legacy and canonical sync rows reconcile by logical identity and effective LWW time")
@@ -76,5 +81,55 @@ struct NyoraBackupIdentityTests {
         }
         #expect(newest.count == 1)
         #expect(newest[0]["id"] as? String == "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
+    }
+
+    @Test("History aliases coalesce by resolved native chapter before tombstones mutate local state")
+    func historyLogicalLWW() {
+        let chapterID = String(repeating: "b", count: 64)
+        let rows: [[String: Any]] = [
+            [
+                "manga_id": String(repeating: "a", count: 64),
+                "chapter_id": "/chapter/native",
+                "chapter_title": "Readable legacy title",
+                "updated_at": "2026-01-01T00:00:00Z",
+            ],
+            [
+                "manga_id": String(repeating: "a", count: 64),
+                "chapter_id": chapterID,
+                "chapter_title": "Readable canonical title",
+                "updated_at": "2026-01-02T00:00:00Z",
+                "deleted_at": "2026-01-03T00:00:00Z",
+            ],
+        ]
+
+        let newest = NyoraSyncRowReconciler.newestHistoryRows(rows) { _, wireChapterID in
+            wireChapterID == chapterID ? "/chapter/native" : wireChapterID
+        }
+
+        #expect(newest.count == 1)
+        #expect(newest.first?["chapter_id"] as? String == chapterID)
+        #expect(newest.first?["deleted_at"] as? String == "2026-01-03T00:00:00Z")
+    }
+
+    @Test("Canonical categories with the same title remain distinct while a legacy title row bridges once")
+    func categoryLogicalIdentity() {
+        let rows: [[String: Any]] = [
+            ["id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "title": "Shelf", "updated_at": "2026-01-03T00:00:00Z"],
+            ["id": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", "title": "Shelf", "updated_at": "2026-01-02T00:00:00Z"],
+            [
+                "id": "Shelf",
+                "title": "Shelf",
+                "updated_at": "2026-01-04T00:00:00Z",
+                "deleted_at": "2026-01-05T00:00:00Z",
+            ],
+        ]
+
+        let newest = NyoraSyncRowReconciler.newestCategoryRows(rows)
+
+        #expect(Set(newest.compactMap { $0["id"] as? String }) == [
+            "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+            "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+        ])
+        #expect(newest.filter { $0["deleted_at"] is String }.count == 1)
     }
 }

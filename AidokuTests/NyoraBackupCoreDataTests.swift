@@ -188,9 +188,11 @@ struct NyoraBackupCoreDataTests {
         defer { defaults.removePersistentDomain(forName: suite) }
         defaults.set("data:old", forKey: "data:old.parserSource")
         defaults.set("old", forKey: "data:old.language")
+        defaults.set("compact", forKey: "data:old.customLayout")
         defaults.set("secret", forKey: "data:old.apiToken")
         defaults.set("data:kept", forKey: "data:kept.parserSource")
         defaults.set("stale", forKey: "data:kept.language")
+        defaults.set(["theme": "dark"], forKey: "data:kept.readerAppearance")
         let sink = NyoraApplicationPortableStateSink(defaults: defaults)
 
         sink.publish(.init(sources: [
@@ -199,7 +201,13 @@ struct NyoraBackupCoreDataTests {
                 catalogueRevision: "",
                 installed: true,
                 pinned: false,
-                preferences: ["language": .string("ja")],
+                preferences: [
+                    "language": .string("ja"),
+                    "readerAppearance": .object([
+                        "theme": .string("sepia"),
+                        "columns": .number(2),
+                    ]),
+                ],
                 updatedAt: timestamp
             ),
         ]))
@@ -208,14 +216,19 @@ struct NyoraBackupCoreDataTests {
         #expect(defaults.string(forKey: "data:kept.language") == "ja")
         #expect(defaults.object(forKey: "data:old.parserSource") == nil)
         #expect(defaults.object(forKey: "data:old.language") == nil)
+        #expect(defaults.object(forKey: "data:old.customLayout") == nil)
         #expect(defaults.string(forKey: "data:old.apiToken") == "secret")
         defaults.set("session", forKey: "data:old.cookies")
         defaults.set("password", forKey: "data:old.password")
         defaults.set("credential", forKey: "data:old.credentials")
+        defaults.set("bearer", forKey: "data:old.authHeader")
+        defaults.set("device-session", forKey: "data:old.sessionId")
         sink.publish(.init(sources: []))
         #expect(defaults.string(forKey: "data:old.cookies") == "session")
         #expect(defaults.string(forKey: "data:old.password") == "password")
         #expect(defaults.string(forKey: "data:old.credentials") == "credential")
+        #expect(defaults.string(forKey: "data:old.authHeader") == "bearer")
+        #expect(defaults.string(forKey: "data:old.sessionId") == "device-session")
     }
 
     @Test("Snapshot retains portable preferences for an uninstalled source")
@@ -223,14 +236,19 @@ struct NyoraBackupCoreDataTests {
         let suite = "NyoraBackupCoreDataTests.\(#function).\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        defaults.set("ja", forKey: "data:catalogue.with.dots.language")
+        defaults.set(["theme": "sepia", "columns": 2], forKey: "data:catalogue.readerAppearance")
         defaults.set("secret", forKey: "data:catalogue.with.dots.apiToken")
 
         let state = NyoraApplicationPortableStateSink(defaults: defaults).snapshot(observedAt: timestamp)
 
-        #expect(state.sources.single?.id == "data:catalogue.with.dots")
+        #expect(state.sources.single?.id == "data:catalogue")
         #expect(state.sources.single?.installed == false)
-        #expect(state.sources.single?.preferences == ["language": .string("ja")])
+        #expect(state.sources.single?.preferences == [
+            "readerAppearance": .object([
+                "theme": .string("sepia"),
+                "columns": .number(2),
+            ]),
+        ])
     }
 
     @Test("Hidden manga and chapters are revived without losing relationships")
@@ -246,6 +264,17 @@ struct NyoraBackupCoreDataTests {
         #expect(result.mangaVisible)
         #expect(result.chapterVisible)
         #expect(result.chapterStillLinked)
+    }
+
+    @Test("Bookmark-only sync materializes a portable manga and chapter graph before publication")
+    func bookmarkOnlySyncMaterializesGraph() async throws {
+        let harness = try await Harness()
+
+        let projected = try await harness.materializeBookmarkOnlyGraph()
+
+        #expect(projected.manga.single?.contentKey == "/bookmark-only-manga")
+        #expect(projected.chapters.single?.chapterKey == "/bookmark-only-chapter")
+        #expect(projected.chapters.single?.mangaID == projected.manga.single?.id)
     }
 
     @Test("Durable archive, baseline, and collision-safe maps survive repository restart")
@@ -740,6 +769,32 @@ private final class Harness: @unchecked Sendable {
             manga.fileInfo = file
             try context.save()
         }
+    }
+
+    func materializeBookmarkOnlyGraph() async throws -> NyoraBackupSnapshot {
+        portableState.state = .init(sources: [
+            .init(
+                id: sourceID,
+                catalogueRevision: "",
+                installed: false,
+                pinned: false,
+                preferences: [:],
+                updatedAt: timestamp
+            ),
+        ])
+        try await container.performBackgroundTask { context in
+            _ = NyoraSyncGraphMaterializer.ensureMangaAndChapter(
+                sourceID: sourceID,
+                mangaKey: "/bookmark-only-manga",
+                mangaTitle: "Bookmark manga",
+                mangaCover: nil,
+                chapterKey: "/bookmark-only-chapter",
+                chapterTitle: "Bookmark chapter",
+                context: context
+            )
+            try context.save()
+        }
+        return try await repository.project(archiveID: archiveID, createdAt: timestamp)
     }
 
     func clearTrackingStatusAndAddFilterGroup() async throws {
