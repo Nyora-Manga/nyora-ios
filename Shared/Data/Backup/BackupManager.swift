@@ -179,6 +179,9 @@ final class NyoraApplicationPortableStateSink: NyoraBackupPortableStateSink, @un
     private static let sensitiveFragments = [
         "apikey", "cookie", "credential", "login", "password", "refreshtoken", "secret", "token",
     ]
+    private static let portableSourcePreferences: Set<String> = [
+        "language", "languages", "quality",
+    ]
 
     private let defaults: UserDefaults
 
@@ -196,7 +199,8 @@ final class NyoraApplicationPortableStateSink: NyoraBackupPortableStateSink, @un
         let pinned = Set((defaults.stringArray(forKey: "Browse.pinnedList") ?? [])
             .filter { $0.hasPrefix("data:") }
             .map(NyoraSourceIdentity.canonicalDataId))
-        let sourceIDs = installed.union(pinned)
+        let preferenceOnlySources = Set(dictionary.keys.compactMap(Self.sourceIDFromPortablePreferenceKey))
+        let sourceIDs = installed.union(pinned).union(preferenceOnlySources)
         let sources = sourceIDs.sorted().map { sourceID in
             let prefix = sourceID + "."
             var preferences: [String: NyoraJSONValue] = [:]
@@ -231,17 +235,20 @@ final class NyoraApplicationPortableStateSink: NyoraBackupPortableStateSink, @un
             }
             return nil
         })
-        let existingSourceIDs = registeredSourceIDs.union(managedSourceIDs)
+        let preferenceSourceIDs = Set(dictionary.keys.compactMap(Self.sourceIDFromPortablePreferenceKey))
+        let existingSourceIDs = registeredSourceIDs.union(managedSourceIDs).union(preferenceSourceIDs)
         let sourcePrefixes = existingSourceIDs.sorted { $0.count > $1.count }
         for key in dictionary.keys {
             guard let sourceID = sourcePrefixes
                 .first(where: { key.hasPrefix($0 + ".") }) else { continue }
+            let portableKey = String(key.dropFirst(sourceID.count + 1))
             if !managedSourceIDs.contains(sourceID) {
-                defaults.removeObject(forKey: key)
+                if portableKey.lowercased() == "parsersource" || Self.isPortableSourcePreference(portableKey) {
+                    defaults.removeObject(forKey: key)
+                }
                 continue
             }
             guard key != "\(sourceID).parserSource" else { continue }
-            let portableKey = String(key.dropFirst(sourceID.count + 1))
             if Self.isPortableSourcePreference(portableKey) { defaults.removeObject(forKey: key) }
         }
         for source in state.sources where source.deletedAt == nil {
@@ -272,8 +279,19 @@ final class NyoraApplicationPortableStateSink: NyoraBackupPortableStateSink, @un
 
     private static func isPortableSourcePreference(_ key: String) -> Bool {
         let normalized = key.lowercased()
-        return !sensitiveFragments.contains(where: normalized.contains)
-            && normalized != "parsersource"
+        return portableSourcePreferences.contains(normalized)
+            && !sensitiveFragments.contains(where: normalized.contains)
+    }
+
+    private static func sourceIDFromPortablePreferenceKey(_ key: String) -> String? {
+        for preference in portableSourcePreferences.sorted(by: { $0.count > $1.count }) {
+            let suffix = "." + preference
+            guard key.lowercased().hasSuffix(suffix) else { continue }
+            let sourceID = String(key.dropLast(suffix.count))
+            guard (try? NyoraBackupIdentity.requireRemoteSourceID(sourceID)) != nil else { continue }
+            return sourceID
+        }
+        return nil
     }
 
     private static func jsonValue(_ value: Any) -> NyoraJSONValue? {

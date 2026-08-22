@@ -31,6 +31,24 @@ enum NyoraCoreDataVisibility {
         guard let predicate else { return visiblePredicate }
         return NSCompoundPredicate(andPredicateWithSubpredicates: [visiblePredicate, predicate])
     }
+
+    static func revive(
+        entityName: String,
+        matching predicate: NSPredicate,
+        in context: NSManagedObjectContext
+    ) throws -> NSManagedObject? {
+        let request = NSFetchRequest<NSManagedObject>(entityName: entityName)
+        request.predicate = predicate
+        request.fetchLimit = 1
+        guard let object = try context.fetch(request).first else { return nil }
+        if object.entity.attributesByName["nyoraBackupExcluded"] != nil {
+            object.setValue(false, forKey: "nyoraBackupExcluded")
+        }
+        if object.entity.attributesByName["nyoraDeletedAt"] != nil {
+            object.setValue(nil, forKey: "nyoraDeletedAt")
+        }
+        return object
+    }
 }
 
 enum NyoraLegacySourceMigration {
@@ -213,7 +231,7 @@ struct NyoraCoreDataBackupRepository {
         observedAt: String
     ) async throws -> NyoraRestorePlan {
         let incoming = try NyoraBackupCodec.decode(bytes)
-        syncBarrier.enter()
+        await syncBarrier.acquireRestore()
         do {
             try cancellationCheck()
             let result: (NyoraRestorePlan, NyoraBookmarkPublication, NyoraPortableApplicationState) = try await container.performBackgroundTask { context in

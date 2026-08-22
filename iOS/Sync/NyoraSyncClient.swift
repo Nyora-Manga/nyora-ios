@@ -49,6 +49,67 @@ enum NyoraSyncPortableIdentity {
     }
 }
 
+enum NyoraSyncChapterWire {
+    struct Metadata: Codable, Equatable, Sendable {
+        let contentKey: String
+        let title: String
+    }
+
+    private static let prefix = "nyora-chapter-v1:"
+
+    static func encode(contentKey: String, title: String) -> String {
+        let data = (try? JSONEncoder().encode(Metadata(contentKey: contentKey, title: title))) ?? Data()
+        return prefix + data.base64EncodedString()
+    }
+
+    static func decode(_ value: String) -> Metadata? {
+        guard value.hasPrefix(prefix),
+              let data = Data(base64Encoded: String(value.dropFirst(prefix.count))) else { return nil }
+        return try? JSONDecoder().decode(Metadata.self, from: data)
+    }
+}
+
+enum NyoraSyncRowReconciler {
+    static func newestRows(
+        _ rows: [[String: Any]],
+        logicalKey: ([String: Any]) -> String?
+    ) -> [[String: Any]] {
+        var newest: [String: [String: Any]] = [:]
+        for row in rows {
+            guard let key = logicalKey(row), !key.isEmpty else { continue }
+            guard let current = newest[key] else {
+                newest[key] = row
+                continue
+            }
+            if isNewer(row, than: current) { newest[key] = row }
+        }
+        return newest.keys.sorted().compactMap { newest[$0] }
+    }
+
+    private static func isNewer(_ candidate: [String: Any], than current: [String: Any]) -> Bool {
+        let candidateTime = effectiveTimestamp(candidate)
+        let currentTime = effectiveTimestamp(current)
+        if candidateTime != currentTime { return candidateTime > currentTime }
+        let candidateCanonical = ((candidate["id"] as? String).flatMap(UUID.init(uuidString:)) != nil)
+        let currentCanonical = ((current["id"] as? String).flatMap(UUID.init(uuidString:)) != nil)
+        if candidateCanonical != currentCanonical { return candidateCanonical }
+        return String(describing: candidate) > String(describing: current)
+    }
+
+    private static func effectiveTimestamp(_ row: [String: Any]) -> Date {
+        [row["updated_at"] as? String, row["deleted_at"] as? String]
+            .compactMap { $0 }
+            .compactMap(parseTimestamp)
+            .max() ?? .distantPast
+    }
+
+    private static func parseTimestamp(_ value: String) -> Date? {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter.date(from: value) ?? ISO8601DateFormatter().date(from: value)
+    }
+}
+
 /// Fair process-wide read/write gate shared by cloud sync and backup restore.
 /// Sync cycles are readers; a restore is the single writer. A waiting restore
 /// prevents new sync readers from starving it.
@@ -60,37 +121,55 @@ final class NyoraIOSSyncBarrier: NyoraBackupSyncBarrier, @unchecked Sendable {
         }
     }
 
-    private let condition = NSCondition()
+    private let lock = NSLock()
     private let schedule: () -> Void
     private var readers = 0
-    private var waitingWriters = 0
     private var writerActive = false
+    private var waitingWriters: [CheckedContinuation<Void, Never>] = []
+    private var waitingReaders: [CheckedContinuation<Void, Never>] = []
 
     init(schedule: @escaping () -> Void) {
         self.schedule = schedule
     }
 
-    func beginSync() {
-        condition.lock()
-        while writerActive || waitingWriters > 0 { condition.wait() }
-        readers += 1
-        condition.unlock()
+    func acquireSync() async {
+        await withCheckedContinuation { continuation in
+            lock.lock()
+            if writerActive || !waitingWriters.isEmpty {
+                waitingReaders.append(continuation)
+                lock.unlock()
+            } else {
+                readers += 1
+                lock.unlock()
+                continuation.resume()
+            }
+        }
     }
 
     func endSync() {
-        condition.lock()
+        var writer: CheckedContinuation<Void, Never>?
+        lock.lock()
         readers -= 1
-        condition.broadcast()
-        condition.unlock()
+        if readers == 0, !waitingWriters.isEmpty {
+            writerActive = true
+            writer = waitingWriters.removeFirst()
+        }
+        lock.unlock()
+        writer?.resume()
     }
 
-    func enter() {
-        condition.lock()
-        waitingWriters += 1
-        while writerActive || readers > 0 { condition.wait() }
-        waitingWriters -= 1
-        writerActive = true
-        condition.unlock()
+    func acquireRestore() async {
+        await withCheckedContinuation { continuation in
+            lock.lock()
+            if writerActive || readers > 0 {
+                waitingWriters.append(continuation)
+                lock.unlock()
+            } else {
+                writerActive = true
+                lock.unlock()
+                continuation.resume()
+            }
+        }
     }
 
     func observeMutation(in context: NSManagedObjectContext) {
@@ -98,11 +177,22 @@ final class NyoraIOSSyncBarrier: NyoraBackupSyncBarrier, @unchecked Sendable {
     }
 
     func exitAndScheduleReconciliation(committed: Bool) {
-        condition.lock()
+        var writer: CheckedContinuation<Void, Never>?
+        var readersToResume: [CheckedContinuation<Void, Never>] = []
+        lock.lock()
         writerActive = false
-        condition.broadcast()
-        condition.unlock()
+        if !waitingWriters.isEmpty {
+            writerActive = true
+            writer = waitingWriters.removeFirst()
+        } else if !waitingReaders.isEmpty {
+            readersToResume = waitingReaders
+            waitingReaders.removeAll(keepingCapacity: true)
+            readers += readersToResume.count
+        }
+        lock.unlock()
         if committed { schedule() }
+        writer?.resume()
+        readersToResume.forEach { $0.resume() }
     }
 }
 
@@ -293,10 +383,16 @@ final class NyoraSyncClient: ObservableObject {
 
     private nonisolated static func nativeChapterKey(
         wireID: String,
+        wireMetadata: String?,
         mangaID: String,
         chapters: [ChapterObject]
     ) -> String? {
         guard NyoraBackupIdentity.isCanonicalEntityID(wireID) else { return wireID }
+        if let wireMetadata,
+           let metadata = NyoraSyncChapterWire.decode(wireMetadata),
+           (try? NyoraBackupIdentity.chapterID(mangaID: mangaID, chapterKey: metadata.contentKey)) == wireID {
+            return metadata.contentKey
+        }
         return chapters.first { chapter in
             (try? NyoraBackupIdentity.chapterID(mangaID: mangaID, chapterKey: chapter.id)) == wireID
         }?.id
@@ -697,7 +793,10 @@ final class NyoraSyncClient: ObservableObject {
                         "manga_id": mid,
                         "source_id": Self.sourceRefName(for: h.sourceId),
                         "chapter_id": chapterID,
-                        "chapter_title": h.chapter?.title ?? "",
+                        "chapter_title": NyoraSyncChapterWire.encode(
+                            contentKey: h.chapterId,
+                            title: h.chapter?.title ?? ""
+                        ),
                         "page": page,
                         "scroll": h.scrollPosition?.doubleValue ?? 0.0,
                         "percent": percent,
@@ -753,6 +852,7 @@ final class NyoraSyncClient: ObservableObject {
                 )
                 guard let chapterId = Self.nativeChapterKey(
                     wireID: wireChapterID,
+                    wireMetadata: row["chapter_title"] as? String,
                     mangaID: mid,
                     chapters: chapterCandidates
                 ) else { continue }
@@ -784,6 +884,25 @@ final class NyoraSyncClient: ObservableObject {
                         url: (mrow["url"] as? String).flatMap { URL(string: $0) }
                     )
                     _ = CoreDataManager.shared.getOrCreateManga(seed, context: context)
+                }
+                if !CoreDataManager.shared.hasChapter(
+                    sourceId: sourceId,
+                    mangaId: key,
+                    chapterId: chapterId,
+                    context: context
+                ) {
+                    let metadata = (row["chapter_title"] as? String).flatMap(NyoraSyncChapterWire.decode)
+                    let chapter = AidokuRunner.Chapter(
+                        key: chapterId,
+                        title: metadata?.title
+                    )
+                    _ = CoreDataManager.shared.createChapter(
+                        chapter,
+                        sourceId: sourceId,
+                        mangaId: key,
+                        sourceOrder: 0,
+                        context: context
+                    )
                 }
 
                 let obj = existing ?? CoreDataManager.shared.getOrCreateHistory(
@@ -852,7 +971,10 @@ final class NyoraSyncClient: ObservableObject {
     /// immediately assigned a local portable UUID rather than propagated as canonical rows.
     @discardableResult
     func pullCategories() async throws -> Int {
-        let rows = try await select(table: "nyora_category", since: nil)
+        let selectedRows = try await select(table: "nyora_category", since: nil)
+        let rows = NyoraSyncRowReconciler.newestRows(selectedRows) { row in
+            (row["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        }
         guard !rows.isEmpty else { return 0 }
 
         var changed = 0
@@ -1139,7 +1261,10 @@ final class NyoraSyncClient: ObservableObject {
                 "id": bookmarkID,
                 "manga_id": mid,
                 "chapter_id": chapterID,
-                "chapter_title": bm.chapterTitle ?? "",
+                "chapter_title": NyoraSyncChapterWire.encode(
+                    contentKey: bm.chapterId,
+                    title: bm.chapterTitle ?? ""
+                ),
                 "page": bm.page,
                 "scroll": 0,
                 "note": bm.note ?? "",
@@ -1176,7 +1301,15 @@ final class NyoraSyncClient: ObservableObject {
     /// soft-delete tombstones.
     @discardableResult
     func pullBookmarks() async throws -> Int {
-        let rows = try await select(table: "nyora_bookmark", since: nil)
+        let selectedRows = try await select(table: "nyora_bookmark", since: nil)
+        let rows = NyoraSyncRowReconciler.newestRows(selectedRows) { row in
+            guard let mangaID = row["manga_id"] as? String,
+                  let chapterID = row["chapter_id"] as? String,
+                  let page = (row["page"] as? NSNumber)?.intValue else { return nil }
+            let logicalChapter = (row["chapter_title"] as? String)
+                .flatMap(NyoraSyncChapterWire.decode)?.contentKey ?? chapterID
+            return "\(mangaID)\0\(logicalChapter)\0\(page)"
+        }
         guard !rows.isEmpty else { return 0 }
         let mangaRows = try await select(table: "nyora_manga", since: nil)
         var mangaById: [String: [String: Any]] = [:]
@@ -1209,10 +1342,17 @@ final class NyoraSyncClient: ObservableObject {
             guard let location = Self.mangaLocation(id: mid, row: mangaById[mid], installedSources: installedSources) else { continue }
             let sourceId = location.sourceID
             let key = location.contentKey
+            let metadata = (row["chapter_title"] as? String).flatMap(NyoraSyncChapterWire.decode)
             let chapterId: String
             if NyoraBackupIdentity.isCanonicalEntityID(wireChapterID) {
-                guard let native = chapterKeys["\(mid)\0\(wireChapterID)"] else { continue }
-                chapterId = native
+                if let metadata,
+                   (try? NyoraBackupIdentity.chapterID(mangaID: mid, chapterKey: metadata.contentKey)) == wireChapterID {
+                    chapterId = metadata.contentKey
+                } else if let native = chapterKeys["\(mid)\0\(wireChapterID)"] {
+                    chapterId = native
+                } else {
+                    continue
+                }
             } else {
                 chapterId = wireChapterID
             }
@@ -1238,7 +1378,8 @@ final class NyoraSyncClient: ObservableObject {
                 mangaTitle: (mrow?["title"] as? String) ?? key,
                 mangaCover: (mrow?["cover_url"] as? String) ?? (mrow?["large_cover_url"] as? String),
                 chapterId: chapterId,
-                chapterTitle: (row["chapter_title"] as? String).flatMap { $0.isEmpty ? nil : $0 },
+                chapterTitle: metadata?.title
+                    ?? (row["chapter_title"] as? String).flatMap { $0.isEmpty ? nil : $0 },
                 page: page,
                 note: (row["note"] as? String).flatMap { $0.isEmpty ? nil : $0 },
                 imageUrl: (row["image_url"] as? String).flatMap { $0.isEmpty ? nil : $0 },
@@ -1269,7 +1410,7 @@ final class NyoraSyncClient: ObservableObject {
     }
 
     private func performSync() async throws -> (pushed: Int, pulled: Int) {
-        NyoraIOSSyncBarrier.shared.beginSync()
+        await NyoraIOSSyncBarrier.shared.acquireSync()
         defer { NyoraIOSSyncBarrier.shared.endSync() }
         // Pull first (LWW: remote → local), then push local state back.
         var pulled = 0

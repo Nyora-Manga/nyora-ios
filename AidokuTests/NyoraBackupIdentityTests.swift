@@ -56,4 +56,25 @@ struct NyoraBackupIdentityTests {
                 )
         )
     }
+
+    @Test("Canonical chapter wire metadata is reversible on a fresh device")
+    func reversibleChapterWireMetadata() throws {
+        let value = NyoraSyncChapterWire.encode(contentKey: "/chapter/native-key", title: "Chapter 1")
+        #expect(NyoraSyncChapterWire.decode(value)?.contentKey == "/chapter/native-key")
+        #expect(NyoraSyncChapterWire.decode(value)?.title == "Chapter 1")
+        #expect(NyoraSyncChapterWire.decode("Legacy chapter title") == nil)
+    }
+
+    @Test("Legacy and canonical sync rows reconcile by logical identity and effective LWW time")
+    func syncLogicalLWW() {
+        let rows: [[String: Any]] = [
+            ["id": "Shelf", "title": "Shelf", "updated_at": "2026-01-01T00:00:00Z", "deleted_at": "2026-01-02T00:00:00Z"],
+            ["id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "title": "Shelf", "updated_at": "2026-01-03T00:00:00Z"],
+        ]
+        let newest = NyoraSyncRowReconciler.newestRows(rows) { row in
+            (row["title"] as? String)?.lowercased()
+        }
+        #expect(newest.count == 1)
+        #expect(newest[0]["id"] as? String == "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
+    }
 }

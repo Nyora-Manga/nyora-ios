@@ -1,6 +1,7 @@
 import CoreData
 import Foundation
 import Testing
+import AidokuRunner
 @testable import Aidoku
 
 @Suite("Nyora backup Core Data repository", .serialized)
@@ -207,7 +208,44 @@ struct NyoraBackupCoreDataTests {
         #expect(defaults.string(forKey: "data:kept.language") == "ja")
         #expect(defaults.object(forKey: "data:old.parserSource") == nil)
         #expect(defaults.object(forKey: "data:old.language") == nil)
-        #expect(defaults.object(forKey: "data:old.apiToken") == nil)
+        #expect(defaults.string(forKey: "data:old.apiToken") == "secret")
+        defaults.set("session", forKey: "data:old.cookies")
+        defaults.set("password", forKey: "data:old.password")
+        defaults.set("credential", forKey: "data:old.credentials")
+        sink.publish(.init(sources: []))
+        #expect(defaults.string(forKey: "data:old.cookies") == "session")
+        #expect(defaults.string(forKey: "data:old.password") == "password")
+        #expect(defaults.string(forKey: "data:old.credentials") == "credential")
+    }
+
+    @Test("Snapshot retains portable preferences for an uninstalled source")
+    func preferenceOnlySourceIsPortable() throws {
+        let suite = "NyoraBackupCoreDataTests.\(#function).\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("ja", forKey: "data:catalogue.with.dots.language")
+        defaults.set("secret", forKey: "data:catalogue.with.dots.apiToken")
+
+        let state = NyoraApplicationPortableStateSink(defaults: defaults).snapshot(observedAt: timestamp)
+
+        #expect(state.sources.single?.id == "data:catalogue.with.dots")
+        #expect(state.sources.single?.installed == false)
+        #expect(state.sources.single?.preferences == ["language": .string("ja")])
+    }
+
+    @Test("Hidden manga and chapters are revived without losing relationships")
+    func revivePreservedRows() async throws {
+        let harness = try await Harness()
+        try await harness.seedPortableGraph(categoryTitle: "Shelf")
+        try await harness.excludePortableMangaAndChapter()
+
+        let result = try await harness.revivePortableMangaAndChapter()
+
+        #expect(result.mangaCount == 1)
+        #expect(result.chapterCount == 1)
+        #expect(result.mangaVisible)
+        #expect(result.chapterVisible)
+        #expect(result.chapterStillLinked)
     }
 
     @Test("Durable archive, baseline, and collision-safe maps survive repository restart")
@@ -581,7 +619,7 @@ private final class RecordingSyncBarrier: NyoraBackupSyncBarrier, @unchecked Sen
     var exitResults: [Bool] = []
     var reconciliationCount = 0
     var onDuringApply: ((NSManagedObjectContext) -> Void)?
-    func enter() { enterCount += 1 }
+    func acquireRestore() async { enterCount += 1 }
     func observeMutation(in context: NSManagedObjectContext) { onDuringApply?(context) }
     func exitAndScheduleReconciliation(committed: Bool) {
         exitResults.append(committed)
@@ -765,6 +803,53 @@ private final class Harness: @unchecked Sendable {
                 }
             }
             try context.save()
+        }
+    }
+
+    func excludePortableMangaAndChapter() async throws {
+        try await container.performBackgroundTask { context in
+            for entity in ["Manga", "Chapter", "History"] {
+                for object in try context.fetch(NSFetchRequest<NSManagedObject>(entityName: entity)) {
+                    object.setValue(true, forKey: "nyoraBackupExcluded")
+                    object.setValue(Date(), forKey: "nyoraDeletedAt")
+                }
+            }
+            try context.save()
+        }
+    }
+
+    struct RevivalResult: Sendable {
+        let mangaCount: Int
+        let chapterCount: Int
+        let mangaVisible: Bool
+        let chapterVisible: Bool
+        let chapterStillLinked: Bool
+    }
+
+    func revivePortableMangaAndChapter() async throws -> RevivalResult {
+        try await container.performBackgroundTask { context in
+            let manga = CoreDataManager.shared.getOrCreateManga(
+                .init(sourceKey: sourceID, key: "/manga", title: "Refreshed"),
+                context: context
+            )
+            let chapter = try #require(CoreDataManager.shared.createChapter(
+                .init(key: "/chapter", title: "Refreshed chapter"),
+                sourceId: sourceID,
+                mangaId: "/manga",
+                sourceOrder: 0,
+                mangaObject: manga,
+                context: context
+            ))
+            let linkedHistory = try #require(context.fetch(HistoryObject.fetchRequest()).first)
+            #expect(chapter.history == linkedHistory)
+            try context.save()
+            return RevivalResult(
+                mangaCount: try context.count(for: MangaObject.fetchRequest()),
+                chapterCount: try context.count(for: ChapterObject.fetchRequest()),
+                mangaVisible: NyoraCoreDataVisibility.visiblePredicate.evaluate(with: manga),
+                chapterVisible: NyoraCoreDataVisibility.visiblePredicate.evaluate(with: chapter),
+                chapterStillLinked: chapter.value(forKey: "manga") as? NSManagedObject == manga
+            )
         }
     }
 

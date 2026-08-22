@@ -86,7 +86,14 @@ extension CoreDataManager {
         ) else {
             return nil
         }
-        let object = ChapterObject(context: context)
+        let object = (try? NyoraCoreDataVisibility.revive(
+            entityName: "Chapter",
+            matching: NSPredicate(
+                format: "sourceId == %@ AND mangaId == %@ AND id == %@",
+                sourceId, mangaId, chapter.id
+            ),
+            in: context
+        ) as? ChapterObject) ?? ChapterObject(context: context)
         object.load(
             from: chapter,
             sourceId: sourceId,
@@ -94,12 +101,14 @@ extension CoreDataManager {
             sourceOrder: sourceOrder
         )
         object.manga = mangaObject
-        object.history = getHistory(
+        if let history = getHistory(
             sourceId: sourceId,
             mangaId: mangaId,
             chapterId: chapter.id,
             context: context
-        )
+        ) {
+            object.history = history
+        }
         return object
     }
 

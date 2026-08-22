@@ -58,6 +58,14 @@ extension CoreDataManager {
         if let mangaObject = getManga(sourceId: manga.sourceKey, mangaId: manga.key, context: context) {
             return mangaObject
         }
+        let context = context ?? self.context
+        if let preserved = try? NyoraCoreDataVisibility.revive(
+            entityName: "Manga",
+            matching: NSPredicate(format: "sourceId == %@ AND id == %@", manga.sourceKey, manga.key),
+            in: context
+        ) as? MangaObject {
+            return preserved
+        }
         return createManga(manga, context: context)
     }
 
