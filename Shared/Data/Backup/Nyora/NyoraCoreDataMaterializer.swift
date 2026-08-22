@@ -1,0 +1,374 @@
+import CoreData
+import Foundation
+
+struct NyoraCoreDataMaterializer {
+    struct Result {
+        let bookmarks: [NyoraBackupBookmark]
+    }
+
+    func materialize(
+        _ snapshot: NyoraBackupSnapshot,
+        in context: NSManagedObjectContext,
+        categoryMap: inout [String: String],
+        bookmarkMap: inout [String: String]
+    ) throws -> Result {
+        let portableManga = snapshot.manga.filter { $0.sourceID.hasPrefix("data:") }
+        let activeManga = portableManga.filter { $0.deletedAt == nil }
+        let mangaRows = Dictionary(uniqueKeysWithValues: activeManga.map { ($0.id, $0) })
+        let activeChapters = snapshot.chapters.filter { $0.deletedAt == nil && mangaRows[$0.mangaID] != nil }
+        let chapterRows = Dictionary(uniqueKeysWithValues: activeChapters.map { ($0.id, $0) })
+
+        let categories = try materializeCategories(snapshot.categories, in: context, categoryMap: &categoryMap)
+        let manga = try materializeManga(portableManga, in: context)
+        let chapters = try materializeChapters(
+            snapshot.chapters.filter { mangaRows[$0.mangaID] != nil || $0.deletedAt != nil },
+            activeRows: activeChapters,
+            manga: manga,
+            in: context
+        )
+        try materializeLibrary(snapshot.library, manga: manga, categories: categories, in: context)
+        try materializeHistory(snapshot.history, mangaRows: mangaRows, chapters: chapters, in: context)
+        try materializeTracking(snapshot.tracking, mangaRows: mangaRows, in: context)
+
+        // Category object IDs may be temporary until all graph insertions have finished.
+        let temporaryCategories = categories.values.filter(\.objectID.isTemporaryID)
+        if !temporaryCategories.isEmpty {
+            try context.obtainPermanentIDs(for: temporaryCategories)
+        }
+        categoryMap = Dictionary(uniqueKeysWithValues: categories.map {
+            ($0.key, $0.value.objectID.uriRepresentation().absoluteString)
+        })
+
+        let bookmarks = snapshot.bookmarks
+            .filter {
+                $0.deletedAt == nil && mangaRows[$0.mangaID] != nil &&
+                    ($0.chapterID.map { chapterRows[$0] != nil } ?? true)
+            }
+            .sorted { $0.id < $1.id }
+        let bookmarkIDs = Set(bookmarks.map(\.id))
+        bookmarkMap = bookmarkMap.filter { bookmarkIDs.contains($0.key) }
+        for bookmark in bookmarks where bookmarkMap[bookmark.id] == nil {
+            bookmarkMap[bookmark.id] = UUID().uuidString.lowercased()
+        }
+        return Result(bookmarks: bookmarks)
+    }
+
+    private func materializeCategories(
+        _ rows: [NyoraBackupCategory],
+        in context: NSManagedObjectContext,
+        categoryMap: inout [String: String]
+    ) throws -> [String: NSManagedObject] {
+        let existing = try fetch("Category", in: context)
+        var existingByPortableID: [String: NSManagedObject] = [:]
+        for object in existing {
+            guard let id = string("nyoraPortableID", on: object), !id.isEmpty else { continue }
+            existingByPortableID[id] = existingByPortableID[id] ?? object
+        }
+        let activeRows = rows.filter { $0.deletedAt == nil }
+        let rowsByID = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0) })
+
+        for object in existing {
+            guard let portableID = string("nyoraPortableID", on: object), !portableID.isEmpty else { continue }
+            let row = rowsByID[portableID]
+            set(row == nil, for: "nyoraBackupExcluded", on: object)
+            set(row?.deletedAt.flatMap(date), for: "nyoraDeletedAt", on: object)
+        }
+
+        var result: [String: NSManagedObject] = [:]
+        for row in activeRows {
+            let object = object(from: categoryMap[row.id], in: context, entityName: "Category")
+                ?? existingByPortableID[row.id]
+                ?? insert("Category", in: context)
+            set(row.id, for: "nyoraPortableID", on: object)
+            set(false, for: "nyoraBackupExcluded", on: object)
+            set(nil, for: "nyoraDeletedAt", on: object)
+            set(row.title, for: "title", on: object)
+            set(Int16(clamping: row.sortOrder), for: "sort", on: object)
+            set(date(row.updatedAt), for: "nyoraUpdatedAt", on: object)
+            result[row.id] = object
+        }
+        return result
+    }
+
+    private func materializeManga(
+        _ rows: [NyoraBackupManga],
+        in context: NSManagedObjectContext
+    ) throws -> [String: NSManagedObject] {
+        let existing = try fetch("Manga", in: context)
+        let portable = existing.filter { string("sourceId", on: $0)?.hasPrefix("data:") == true }
+        let activeRows = rows.filter { $0.deletedAt == nil }
+        let allRowsByKey = Dictionary(uniqueKeysWithValues: rows.map {
+            (compoundKey($0.sourceID, $0.contentKey), $0)
+        })
+        let byKey = index(portable) {
+            compoundKey(string("sourceId", on: $0) ?? "", string("id", on: $0) ?? "")
+        }
+        for object in portable {
+            let key = compoundKey(string("sourceId", on: object) ?? "", string("id", on: object) ?? "")
+            let row = allRowsByKey[key]
+            set(row == nil, for: "nyoraBackupExcluded", on: object)
+            set(row?.deletedAt.flatMap(date), for: "nyoraDeletedAt", on: object)
+        }
+
+        var result: [String: NSManagedObject] = [:]
+        for row in activeRows {
+            let object = byKey[compoundKey(row.sourceID, row.contentKey)] ?? insert("Manga", in: context)
+            set(false, for: "nyoraBackupExcluded", on: object)
+            set(nil, for: "nyoraDeletedAt", on: object)
+            set(row.sourceID, for: "sourceId", on: object)
+            set(row.contentKey, for: "id", on: object)
+            set(row.title, for: "title", on: object)
+            set(row.description, for: "desc", on: object)
+            set(row.author, for: "author", on: object)
+            set(row.artist, for: "artist", on: object)
+            set(row.genres, for: "tags", on: object)
+            set(row.coverURL, for: "cover", on: object)
+            set(date(row.updatedAt), for: "nyoraUpdatedAt", on: object)
+            result[row.id] = object
+        }
+        return result
+    }
+
+    private func materializeChapters(
+        _ rows: [NyoraBackupChapter],
+        activeRows: [NyoraBackupChapter],
+        manga: [String: NSManagedObject],
+        in context: NSManagedObjectContext
+    ) throws -> [String: NSManagedObject] {
+        let existing = try fetch("Chapter", in: context)
+        let portable = existing.filter { string("sourceId", on: $0)?.hasPrefix("data:") == true }
+        let mangaDetails = Dictionary(uniqueKeysWithValues: manga.map {
+            ($0.key, (string("sourceId", on: $0.value) ?? "", string("id", on: $0.value) ?? ""))
+        })
+        let allRowsByKey = Dictionary(uniqueKeysWithValues: rows.compactMap { row -> (String, NyoraBackupChapter)? in
+            guard let parent = mangaDetails[row.mangaID] else { return nil }
+            return (chapterKey(parent.0, parent.1, row.chapterKey), row)
+        })
+        let byKey = index(portable) {
+            chapterKey(
+                string("sourceId", on: $0) ?? "",
+                string("mangaId", on: $0) ?? "",
+                string("id", on: $0) ?? ""
+            )
+        }
+        for object in portable {
+            let key = chapterKey(
+                string("sourceId", on: object) ?? "",
+                string("mangaId", on: object) ?? "",
+                string("id", on: object) ?? ""
+            )
+            let row = allRowsByKey[key]
+            set(row == nil, for: "nyoraBackupExcluded", on: object)
+            set(row?.deletedAt.flatMap(date), for: "nyoraDeletedAt", on: object)
+        }
+
+        var result: [String: NSManagedObject] = [:]
+        for row in activeRows {
+            guard let parent = manga[row.mangaID], let details = mangaDetails[row.mangaID] else { continue }
+            let object = byKey[chapterKey(details.0, details.1, row.chapterKey)] ?? insert("Chapter", in: context)
+            set(false, for: "nyoraBackupExcluded", on: object)
+            set(nil, for: "nyoraDeletedAt", on: object)
+            set(details.0, for: "sourceId", on: object)
+            set(details.1, for: "mangaId", on: object)
+            set(row.chapterKey, for: "id", on: object)
+            set(row.name, for: "title", on: object)
+            set(row.number.map(NSNumber.init(value:)), for: "chapter", on: object)
+            set(row.uploadedAt.flatMap(date), for: "dateUploaded", on: object)
+            set(date(row.updatedAt), for: "nyoraUpdatedAt", on: object)
+            set(parent, for: "manga", on: object)
+            result[row.id] = object
+        }
+        return result
+    }
+
+    private func materializeLibrary(
+        _ rows: [NyoraBackupLibrary],
+        manga: [String: NSManagedObject],
+        categories: [String: NSManagedObject],
+        in context: NSManagedObjectContext
+    ) throws {
+        let active = Dictionary(uniqueKeysWithValues: rows.filter { $0.deletedAt == nil && manga[$0.mangaID] != nil }.map { ($0.mangaID, $0) })
+        let existing = try fetch("LibraryManga", in: context)
+        var byMangaID: [NSManagedObjectID: NSManagedObject] = [:]
+        for object in existing {
+            if let parent = relationship("manga", on: object) { byMangaID[parent.objectID] = object }
+        }
+        let activeMangaObjectIDs = Set(active.keys.compactMap { manga[$0]?.objectID })
+        for object in existing {
+            guard let parent = relationship("manga", on: object), string("sourceId", on: parent)?.hasPrefix("data:") == true else { continue }
+            if !activeMangaObjectIDs.contains(parent.objectID) { context.delete(object) }
+        }
+        for (mangaID, row) in active {
+            guard let parent = manga[mangaID] else { continue }
+            let object = byMangaID[parent.objectID] ?? insert("LibraryManga", in: context)
+            set(parent, for: "manga", on: object)
+            set(date(row.addedAt), for: "dateAdded", on: object)
+            set(date(row.updatedAt), for: "nyoraUpdatedAt", on: object)
+            set(NSSet(array: row.categoryIDs.compactMap { categories[$0] }), for: "categories", on: object)
+        }
+    }
+
+    private func materializeHistory(
+        _ rows: [NyoraBackupHistory],
+        mangaRows: [String: NyoraBackupManga],
+        chapters: [String: NSManagedObject],
+        in context: NSManagedObjectContext
+    ) throws {
+        let existing = try fetch("History", in: context)
+        let byKey = index(existing) {
+            chapterKey(
+                string("sourceId", on: $0) ?? "",
+                string("mangaId", on: $0) ?? "",
+                string("chapterId", on: $0) ?? ""
+            )
+        }
+        var activeKeys = Set<String>()
+        for row in rows where row.deletedAt == nil {
+            guard let manga = mangaRows[row.mangaID], let chapterID = row.chapterID,
+                  let chapter = chapters[chapterID] else { continue }
+            let nativeChapterID = string("id", on: chapter) ?? ""
+            let key = chapterKey(manga.sourceID, manga.contentKey, nativeChapterID)
+            activeKeys.insert(key)
+            let object = byKey[key] ?? insert("History", in: context)
+            set(false, for: "nyoraBackupExcluded", on: object)
+            set(nil, for: "nyoraDeletedAt", on: object)
+            let page = max(0, row.page ?? 0)
+            let total: Int
+            if let percent = row.percent, percent > 0 {
+                total = max(page, Int((Double(page) / percent).rounded()))
+            } else {
+                total = page
+            }
+            set(manga.sourceID, for: "sourceId", on: object)
+            set(manga.contentKey, for: "mangaId", on: object)
+            set(nativeChapterID, for: "chapterId", on: object)
+            set(Int16(clamping: page), for: "progress", on: object)
+            set(Int16(clamping: total), for: "total", on: object)
+            set((row.percent ?? 0) >= 1, for: "completed", on: object)
+            set(date(row.updatedAt), for: "dateRead", on: object)
+            set(date(row.updatedAt), for: "nyoraUpdatedAt", on: object)
+            set(chapter, for: "chapter", on: object)
+        }
+        for object in existing where string("sourceId", on: object)?.hasPrefix("data:") == true {
+            let key = chapterKey(
+                string("sourceId", on: object) ?? "",
+                string("mangaId", on: object) ?? "",
+                string("chapterId", on: object) ?? ""
+            )
+            if !activeKeys.contains(key) {
+                // Keep reading sessions and other device-local details physically intact,
+                // while removing this row from the portable materialized view.
+                set(true, for: "nyoraBackupExcluded", on: object)
+            }
+        }
+    }
+
+    private func materializeTracking(
+        _ rows: [NyoraBackupTracking],
+        mangaRows: [String: NyoraBackupManga],
+        in context: NSManagedObjectContext
+    ) throws {
+        let existing = try fetch("Track", in: context)
+        let portable = existing.filter { string("sourceId", on: $0)?.hasPrefix("data:") == true }
+        func nativeID(_ row: NyoraBackupTracking) -> String {
+            let prefix = row.service + ":"
+            return row.id.hasPrefix(prefix) ? String(row.id.dropFirst(prefix.count)) : row.id
+        }
+        let activeRows = rows.filter { $0.deletedAt == nil && mangaRows[$0.mangaID] != nil }
+        let activeKeys = Set(activeRows.compactMap { row -> String? in
+            guard let manga = mangaRows[row.mangaID] else { return nil }
+            return trackKey(manga.sourceID, manga.contentKey, row.service, nativeID(row))
+        })
+        let byKey = index(portable) {
+            trackKey(
+                string("sourceId", on: $0) ?? "",
+                string("mangaId", on: $0) ?? "",
+                string("trackerId", on: $0) ?? "",
+                string("id", on: $0) ?? ""
+            )
+        }
+        for object in portable where !activeKeys.contains(trackKey(
+            string("sourceId", on: object) ?? "",
+            string("mangaId", on: object) ?? "",
+            string("trackerId", on: object) ?? "",
+            string("id", on: object) ?? ""
+        )) {
+            context.delete(object)
+        }
+        for row in activeRows {
+            guard let manga = mangaRows[row.mangaID] else { continue }
+            let id = nativeID(row)
+            let key = trackKey(manga.sourceID, manga.contentKey, row.service, id)
+            let object = byKey[key] ?? insert("Track", in: context)
+            set(id, for: "id", on: object)
+            set(row.service, for: "trackerId", on: object)
+            set(manga.sourceID, for: "sourceId", on: object)
+            set(manga.contentKey, for: "mangaId", on: object)
+            set(manga.title, for: "title", on: object)
+            set(row.status, for: "nyoraStatus", on: object)
+            set(row.progress, for: "nyoraProgress", on: object)
+            set(row.score, for: "nyoraScore", on: object)
+            set(date(row.updatedAt), for: "nyoraUpdatedAt", on: object)
+        }
+    }
+
+    private func fetch(_ entityName: String, in context: NSManagedObjectContext) throws -> [NSManagedObject] {
+        try context.fetch(NSFetchRequest<NSManagedObject>(entityName: entityName))
+    }
+
+    private func insert(_ entityName: String, in context: NSManagedObjectContext) -> NSManagedObject {
+        NSEntityDescription.insertNewObject(forEntityName: entityName, into: context)
+    }
+
+    private func object(from localID: String?, in context: NSManagedObjectContext, entityName: String) -> NSManagedObject? {
+        guard let localID, let url = URL(string: localID),
+              let coordinator = context.persistentStoreCoordinator,
+              let objectID = coordinator.managedObjectID(forURIRepresentation: url),
+              let object = try? context.existingObject(with: objectID),
+              object.entity.name == entityName else { return nil }
+        return object
+    }
+
+    private func string(_ key: String, on object: NSManagedObject) -> String? {
+        guard object.entity.attributesByName[key] != nil else { return nil }
+        return object.value(forKey: key) as? String
+    }
+
+    private func relationship(_ key: String, on object: NSManagedObject) -> NSManagedObject? {
+        guard object.entity.relationshipsByName[key] != nil else { return nil }
+        return object.value(forKey: key) as? NSManagedObject
+    }
+
+    private func set(_ value: Any?, for key: String, on object: NSManagedObject) {
+        guard object.entity.propertiesByName[key] != nil else { return }
+        object.setValue(value, forKey: key)
+    }
+
+    private func index(
+        _ objects: [NSManagedObject],
+        by key: (NSManagedObject) -> String
+    ) -> [String: NSManagedObject] {
+        var result: [String: NSManagedObject] = [:]
+        for object in objects {
+            let value = key(object)
+            result[value] = result[value] ?? object
+        }
+        return result
+    }
+
+    private func date(_ value: String) -> Date {
+        NyoraBackupDate.parse(value) ?? Date(timeIntervalSince1970: 0)
+    }
+
+    private func compoundKey(_ sourceID: String, _ mangaID: String) -> String {
+        sourceID + "\u{0}" + mangaID
+    }
+
+    private func chapterKey(_ sourceID: String, _ mangaID: String, _ chapterID: String) -> String {
+        compoundKey(sourceID, mangaID) + "\u{0}" + chapterID
+    }
+
+    private func trackKey(_ sourceID: String, _ mangaID: String, _ service: String, _ id: String) -> String {
+        chapterKey(sourceID, mangaID, service) + "\u{0}" + id
+    }
+}

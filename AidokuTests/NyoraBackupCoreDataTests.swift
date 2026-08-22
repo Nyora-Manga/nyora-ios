@@ -1,0 +1,410 @@
+import CoreData
+import Foundation
+import Testing
+@testable import Aidoku
+
+@Suite("Nyora backup Core Data repository", .serialized)
+struct NyoraBackupCoreDataTests {
+    @Test("Projection is complete, canonical, and excludes local-only rows")
+    func exactPortableProjection() async throws {
+        _ = NyoraCoreDataProjector.self
+        let harness = try await Harness()
+        try await harness.seedPortableGraph(categoryTitle: "Shelf")
+        try await harness.seedLocalOnlyGraph()
+
+        let result = try await harness.repository.project(
+            archiveID: archiveID,
+            createdAt: timestamp
+        )
+
+        #expect(result.sources.map(\.id) == [sourceID])
+        #expect(result.categories.map(\.title) == ["Shelf"])
+        #expect(result.manga.map(\.id) == [mangaID])
+        #expect(result.chapters.map(\.id) == [chapterID])
+        #expect(result.library.single?.categoryIDs == [categoryID])
+        #expect(result.history.single?.page == 4)
+        #expect(result.tracking.single?.id == "anilist:42")
+        #expect(result.manga.contains { $0.sourceID == "LOCAL" } == false)
+        #expect(result.omissions["localManga"] == 1)
+    }
+
+    @Test("Durable archive, baseline, and collision-safe maps survive repository restart")
+    func durableStateSurvivesRestart() async throws {
+        let harness = try await Harness()
+        let incoming = try snapshot(categories: [
+            .init(id: categoryID, title: "Same", sortOrder: 0, updatedAt: timestamp),
+            .init(id: secondCategoryID, title: "Same", sortOrder: 1, updatedAt: timestamp)
+        ], bookmarks: [
+            .init(id: bookmarkID, mangaID: mangaID, chapterID: chapterID, page: 1, updatedAt: timestamp),
+            .init(id: secondBookmarkID, mangaID: mangaID, chapterID: chapterID, page: 1, updatedAt: timestamp)
+        ])
+        let bytes = try NyoraBackupCodec.encode(incoming)
+
+        _ = try await harness.repository.apply(bytes: bytes, mode: .merge, observedAt: timestamp)
+        let restarted = NyoraCoreDataBackupRepository(
+            container: harness.container,
+            bookmarkSink: harness.bookmarks,
+            syncBarrier: harness.sync
+        )
+        let state = try await restarted.durableState()
+
+        #expect(state.archiveBytes == bytes)
+        #expect(state.baseline == incoming)
+        #expect(Set(state.categoryMap.keys) == [categoryID, secondCategoryID])
+        #expect(Set(state.bookmarkMap.keys) == [bookmarkID, secondBookmarkID])
+        #expect(Set(harness.bookmarks.rows.map(\.id)) == [bookmarkID, secondBookmarkID])
+    }
+
+    @Test("A failed save rolls back mutations and does not publish bookmarks or reconcile")
+    func atomicRollbackAfterMutation() async throws {
+        _ = NyoraCoreDataMaterializer.self
+        let harness = try await Harness(save: { context in
+            #expect(context.insertedObjects.isEmpty == false)
+            throw TestFailure.save
+        })
+        let bytes = try NyoraBackupCodec.encode(try snapshot())
+
+        await #expect(throws: TestFailure.self) {
+            try await harness.repository.apply(bytes: bytes, mode: .merge, observedAt: timestamp)
+        }
+
+        #expect(try await harness.count("Manga") == 0)
+        #expect(try await harness.count("NyoraBackupState") == 0)
+        #expect(harness.bookmarks.publicationCount == 0)
+        #expect(harness.sync.reconciliationCount == 0)
+        #expect(harness.sync.exitResults == [false])
+    }
+
+    @Test("Merge preserves newer live data while replace removes only portable managed rows")
+    func mergeAndReplace() async throws {
+        let harness = try await Harness()
+        try await harness.seedPortableGraph(categoryTitle: "Newer local", date: newerTimestamp)
+        try await harness.seedLocalOnlyGraph()
+        var incoming = try snapshot()
+        incoming.categories[0].title = "Older incoming"
+        let bytes = try NyoraBackupCodec.encode(incoming)
+
+        _ = try await harness.repository.apply(bytes: bytes, mode: .merge, observedAt: latestTimestamp)
+        #expect(try await harness.categoryTitles() == ["Newer local"])
+
+        var replacement = incoming
+        replacement.categories = []
+        replacement.library[0].categoryIDs = []
+        _ = try await harness.repository.apply(
+            bytes: NyoraBackupCodec.encode(replacement),
+            mode: .replace,
+            observedAt: latestTimestamp
+        )
+        #expect(try await harness.categoryTitles().isEmpty)
+        #expect(try await harness.mangaSources().contains("LOCAL"))
+    }
+
+    @Test("Live edits and hard deletes are observed once and unchanged exports are stable")
+    func liveEditDeleteAndStableExport() async throws {
+        let harness = try await Harness()
+        _ = try await harness.repository.apply(
+            bytes: NyoraBackupCodec.encode(try snapshot()),
+            mode: .merge,
+            observedAt: timestamp
+        )
+        try await harness.renamePortableManga("Edited")
+
+        let edited = try await harness.repository.export(archiveID: secondArchiveID, observedAt: newerTimestamp)
+        #expect(edited.snapshot.manga.single?.title == "Edited")
+        #expect(edited.snapshot.manga.single?.updatedAt == newerTimestamp)
+
+        try await harness.deletePortableManga()
+        let deleted = try await harness.repository.export(archiveID: thirdArchiveID, observedAt: latestTimestamp)
+        #expect(deleted.snapshot.manga.single?.deletedAt == latestTimestamp)
+        let unchanged = try await harness.repository.export(archiveID: thirdArchiveID, observedAt: "2026-08-24T00:00:00.000Z")
+        #expect(unchanged.bytes == deleted.bytes)
+    }
+
+    @Test("Uncategorized membership stays empty and does not create an internal category")
+    func uncategorizedMembership() async throws {
+        let harness = try await Harness()
+        var incoming = try snapshot()
+        incoming.categories = []
+        incoming.library[0].categoryIDs = []
+
+        _ = try await harness.repository.apply(
+            bytes: NyoraBackupCodec.encode(incoming),
+            mode: .merge,
+            observedAt: timestamp
+        )
+
+        #expect(try await harness.categoryTitles().isEmpty)
+        #expect(try await harness.libraryCategoryCount() == 0)
+        #expect(try await harness.repository.project(archiveID: archiveID, createdAt: timestamp).library.single?.categoryIDs == [])
+    }
+
+    @Test("Legacy aliases migrate to canonical identities and unresolved placeholders are purged")
+    func aliasCleanupMigration() async throws {
+        let harness = try await Harness()
+        try await harness.seedLegacyAliases()
+
+        try await harness.repository.migrateLegacyAliases(
+            aliases: ["parser:MANGADEX": "data:mangadex"]
+        )
+
+        #expect(try await harness.mangaSources() == ["data:mangadex"])
+        #expect(try await harness.chapterSources() == ["data:mangadex"])
+        #expect(try await harness.historySources() == ["data:mangadex"])
+    }
+
+    @Test("Apply holds the sync barrier and schedules exactly one reconciliation after commit")
+    func syncBarrierExactlyOnce() async throws {
+        let harness = try await Harness()
+        harness.sync.onDuringApply = { context in
+            #expect(context.insertedObjects.isEmpty == false)
+        }
+
+        _ = try await harness.repository.apply(
+            bytes: NyoraBackupCodec.encode(try snapshot()),
+            mode: .merge,
+            observedAt: timestamp
+        )
+
+        #expect(harness.sync.enterCount == 1)
+        #expect(harness.sync.exitResults == [true])
+        #expect(harness.sync.reconciliationCount == 1)
+        #expect(harness.bookmarks.publicationCount == 1)
+    }
+}
+
+private enum TestFailure: Error { case save }
+
+private final class RecordingBookmarks: NyoraBackupBookmarkSink, @unchecked Sendable {
+    var rows: [NyoraBackupBookmark] = []
+    var publicationCount = 0
+    func snapshot() -> [NyoraBackupBookmark] { rows }
+    func publish(_ rows: [NyoraBackupBookmark]) {
+        self.rows = rows
+        publicationCount += 1
+    }
+}
+
+private final class RecordingSyncBarrier: NyoraBackupSyncBarrier, @unchecked Sendable {
+    var enterCount = 0
+    var exitResults: [Bool] = []
+    var reconciliationCount = 0
+    var onDuringApply: ((NSManagedObjectContext) -> Void)?
+    func enter() { enterCount += 1 }
+    func observeMutation(in context: NSManagedObjectContext) { onDuringApply?(context) }
+    func exit(committed: Bool) { exitResults.append(committed) }
+    func scheduleReconciliation() { reconciliationCount += 1 }
+}
+
+private final class Harness: @unchecked Sendable {
+    let container: NSPersistentContainer
+    let bookmarks = RecordingBookmarks()
+    let sync = RecordingSyncBarrier()
+    let repository: NyoraCoreDataBackupRepository
+
+    init(save: @escaping NyoraCoreDataBackupRepository.Save = { try $0.save() }) async throws {
+        guard let modelURL = Bundle(for: MangaObject.self).url(forResource: "Aidoku", withExtension: "momd"),
+              let model = NSManagedObjectModel(contentsOf: modelURL) else {
+            throw CocoaError(.fileNoSuchFile)
+        }
+        let configuredContainer = NSPersistentContainer(name: "Aidoku", managedObjectModel: model)
+        let cloud = NSPersistentStoreDescription(url: URL(fileURLWithPath: "/dev/null/cloud-\(UUID().uuidString)"))
+        cloud.type = NSInMemoryStoreType
+        cloud.configuration = "Cloud"
+        let local = NSPersistentStoreDescription(url: URL(fileURLWithPath: "/dev/null/local-\(UUID().uuidString)"))
+        local.type = NSInMemoryStoreType
+        local.configuration = "Local"
+        configuredContainer.persistentStoreDescriptions = [cloud, local]
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            var errors: [Error] = []
+            var loaded = 0
+            configuredContainer.loadPersistentStores { _, error in
+                if let error { errors.append(error) }
+                loaded += 1
+                if loaded == 2 {
+                    if let error = errors.first { continuation.resume(throwing: error) }
+                    else { continuation.resume() }
+                }
+            }
+        }
+        container = configuredContainer
+        repository = NyoraCoreDataBackupRepository(
+            container: container,
+            bookmarkSink: bookmarks,
+            syncBarrier: sync,
+            save: save
+        )
+    }
+
+    func seedPortableGraph(categoryTitle: String, date: String = timestamp) async throws {
+        let parsed = try #require(NyoraBackupDate.parse(date))
+        try await container.performBackgroundTask { context in
+            let category = CategoryObject(context: context)
+            category.title = categoryTitle
+            category.sort = 0
+            category.setValue(categoryID, forKey: "nyoraPortableID")
+            category.setValue(parsed, forKey: "nyoraUpdatedAt")
+            let manga = MangaObject(context: context)
+            manga.sourceId = sourceID
+            manga.id = "/manga"
+            manga.title = "Manga"
+            manga.setValue(parsed, forKey: "nyoraUpdatedAt")
+            let chapter = ChapterObject(context: context)
+            chapter.sourceId = sourceID
+            chapter.mangaId = manga.id
+            chapter.id = "/chapter"
+            chapter.title = "Chapter"
+            chapter.manga = manga
+            chapter.setValue(parsed, forKey: "nyoraUpdatedAt")
+            let library = LibraryMangaObject(context: context)
+            library.manga = manga
+            library.dateAdded = parsed
+            library.categories = [category]
+            library.setValue(parsed, forKey: "nyoraUpdatedAt")
+            let history = HistoryObject(context: context)
+            history.sourceId = sourceID
+            history.mangaId = manga.id
+            history.chapterId = chapter.id
+            history.chapter = chapter
+            history.progress = 4
+            history.total = 10
+            history.dateRead = parsed
+            history.setValue(parsed, forKey: "nyoraUpdatedAt")
+            let track = TrackObject(context: context)
+            track.id = "42"
+            track.trackerId = "anilist"
+            track.sourceId = sourceID
+            track.mangaId = manga.id
+            track.title = "Manga"
+            track.setValue("reading", forKey: "nyoraStatus")
+            track.setValue(parsed, forKey: "nyoraUpdatedAt")
+            try context.save()
+        }
+    }
+
+    func seedLocalOnlyGraph() async throws {
+        try await container.performBackgroundTask { context in
+            let manga = MangaObject(context: context)
+            manga.sourceId = "LOCAL"
+            manga.id = "local"
+            manga.title = "Local"
+            let file = LocalFileInfoObject(context: context)
+            file.path = "/private/local.cbz"
+            manga.fileInfo = file
+            try context.save()
+        }
+    }
+
+    func seedLegacyAliases() async throws {
+        try await container.performBackgroundTask { context in
+            for source in ["parser:MANGADEX", "123456789"] {
+                let manga = MangaObject(context: context)
+                manga.sourceId = source
+                manga.id = "/manga-\(source)"
+                manga.title = source
+                let chapter = ChapterObject(context: context)
+                chapter.sourceId = source
+                chapter.mangaId = manga.id
+                chapter.id = "/chapter"
+                chapter.manga = manga
+                let history = HistoryObject(context: context)
+                history.sourceId = source
+                history.mangaId = manga.id
+                history.chapterId = chapter.id
+                history.chapter = chapter
+            }
+            try context.save()
+        }
+    }
+
+    func count(_ entity: String) async throws -> Int {
+        try await container.performBackgroundTask { context in
+            try context.count(for: NSFetchRequest<NSFetchRequestResult>(entityName: entity))
+        }
+    }
+
+    func categoryTitles() async throws -> [String] {
+        try await container.performBackgroundTask { context in
+            try context.fetch(CategoryObject.fetchRequest()).compactMap(\.title).sorted()
+        }
+    }
+
+    func mangaSources() async throws -> [String] {
+        try await container.performBackgroundTask { context in
+            try context.fetch(MangaObject.fetchRequest()).map(\.sourceId).sorted()
+        }
+    }
+
+    func chapterSources() async throws -> [String] {
+        try await container.performBackgroundTask { context in
+            try context.fetch(ChapterObject.fetchRequest()).map(\.sourceId).sorted()
+        }
+    }
+
+    func historySources() async throws -> [String] {
+        try await container.performBackgroundTask { context in
+            try context.fetch(HistoryObject.fetchRequest()).map(\.sourceId).sorted()
+        }
+    }
+
+    func libraryCategoryCount() async throws -> Int {
+        try await container.performBackgroundTask { context in
+            try #require(context.fetch(LibraryMangaObject.fetchRequest()).first).categories?.count ?? 0
+        }
+    }
+
+    func renamePortableManga(_ title: String) async throws {
+        try await container.performBackgroundTask { context in
+            let manga = try #require(context.fetch(MangaObject.fetchRequest()).first { $0.sourceId == sourceID })
+            manga.title = title
+            try context.save()
+        }
+    }
+
+    func deletePortableManga() async throws {
+        try await container.performBackgroundTask { context in
+            let manga = try #require(context.fetch(MangaObject.fetchRequest()).first { $0.sourceId == sourceID })
+            context.delete(manga)
+            try context.save()
+        }
+    }
+}
+
+private let sourceID = "data:mangadex"
+private let categoryID = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+private let secondCategoryID = "cccccccc-cccc-cccc-cccc-cccccccccccc"
+private let bookmarkID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+private let secondBookmarkID = "dddddddd-dddd-dddd-dddd-dddddddddddd"
+private let archiveID = "11111111-1111-1111-1111-111111111111"
+private let secondArchiveID = "22222222-2222-2222-2222-222222222222"
+private let thirdArchiveID = "33333333-3333-3333-3333-333333333333"
+private let timestamp = "2026-08-20T00:00:00.000Z"
+private let newerTimestamp = "2026-08-21T00:00:00.000Z"
+private let latestTimestamp = "2026-08-22T00:00:00.000Z"
+private let mangaID = "c7d9397e9d48e2380df1d59b6bfa2d900d59a98950f3ff18201c7c81f420122b"
+private let chapterID = "075ff42ef10861573d75b04ef8cbec8fc3fbe8d71ce5381cf6d2ece334d29b32"
+
+private func snapshot(
+    categories: [NyoraBackupCategory] = [.init(id: categoryID, title: "Shelf", sortOrder: 0, updatedAt: timestamp)],
+    bookmarks: [NyoraBackupBookmark] = [.init(id: bookmarkID, mangaID: mangaID, chapterID: chapterID, page: 1, updatedAt: timestamp)]
+) throws -> NyoraBackupSnapshot {
+    #expect(try NyoraBackupIdentity.mangaID(sourceID: sourceID, contentKey: "/manga") == mangaID)
+    #expect(try NyoraBackupIdentity.chapterID(mangaID: mangaID, chapterKey: "/chapter") == chapterID)
+    return NyoraBackupSnapshot(
+        archiveID: archiveID,
+        createdAt: timestamp,
+        appVersion: "test",
+        platform: "ios",
+        sources: [.init(id: sourceID, catalogueRevision: "r1", updatedAt: timestamp)],
+        categories: categories,
+        manga: [.init(id: mangaID, sourceID: sourceID, contentKey: "/manga", title: "Manga", updatedAt: timestamp)],
+        chapters: [.init(id: chapterID, mangaID: mangaID, chapterKey: "/chapter", name: "Chapter", updatedAt: timestamp)],
+        library: [.init(mangaID: mangaID, addedAt: timestamp, categoryIDs: categories.map(\.id))],
+        history: [.init(mangaID: mangaID, chapterID: chapterID, page: 1, percent: 0.1, updatedAt: timestamp)],
+        bookmarks: bookmarks,
+        tracking: [.init(id: "anilist:42", mangaID: mangaID, service: "anilist", status: "reading", updatedAt: timestamp)]
+    )
+}
+
+private extension Array {
+    var single: Element? { count == 1 ? first : nil }
+}
