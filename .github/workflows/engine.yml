@@ -1,0 +1,74 @@
+name: Engine
+# Tests the data-driven engine glue in engine/ on the JVM, then builds the device framework from the
+# pinned engine/data commit and publishes it as the rolling engine-latest release that release.yml
+# and nightly.yml download (they fall back to the xcframework committed under vendor/).
+on:
+  push:
+    paths: ['engine/**', '.github/workflows/engine.yml']
+  pull_request:
+    paths: ['engine/**', '.github/workflows/engine.yml']
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Build the xcframework and publish the engine-latest release"
+        type: boolean
+        default: false
+concurrency:
+  group: engine-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+defaults:
+  run:
+    working-directory: engine
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Test the data-driven engine
+        run: ./gradlew test --no-daemon --console=plain
+  xcframework:
+    needs: test
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.publish) ||
+      (github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
+    runs-on: macos-15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      # Gluon GraalVM 22.1.0.1 (Java 17) is the only combination whose Substrate backend targets
+      # iOS; newer GraalVM releases dropped the target. macos-15 runners are arm64, hence the m1 build.
+      - name: Install Gluon GraalVM
+        run: |
+          mkdir -p "$HOME/.gluon/graalvm" && cd "$HOME/.gluon/graalvm"
+          curl -fsSL -o gluon.tar.gz \
+            https://github.com/gluonhq/graal/releases/download/gluon-22.1.0.1-Final/graalvm-svm-java17-darwin-m1-gluon-22.1.0.1-Final.tar.gz
+          tar -xzf gluon.tar.gz && rm gluon.tar.gz
+          echo "GRAALVM_HOME=$(find "$PWD" -maxdepth 3 -type d -path "*/Contents/Home" | head -1)" >> "$GITHUB_ENV"
+      - name: Build xcframework (device arm64)
+        run: OUT_DIR="$GITHUB_WORKSPACE/dist" ./scripts/buildIosXcframework.sh
+      - name: Package
+        run: cd "$GITHUB_WORKSPACE/dist" && zip -qry NyoraEngine.xcframework.zip NyoraEngine.xcframework
+      - name: Publish rolling release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: engine-latest
+          name: Engine (latest)
+          files: dist/NyoraEngine.xcframework.zip
+          fail_on_unmatched_files: true
