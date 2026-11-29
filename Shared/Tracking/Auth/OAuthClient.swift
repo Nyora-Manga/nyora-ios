@@ -17,6 +17,10 @@ actor OAuthClient {
     let clientId: String
     let clientSecret: String?
     let baseUrl: String
+    /// The authorization endpoint; `baseUrl + "/authorize"` unless given.
+    let authorizeUrl: String
+    /// The token endpoint; `baseUrl + "/token"` unless given.
+    let tokenUrl: String
     let challengeMethod: OAuthCodeChallengeMethod
 
     enum OAuthCodeChallengeMethod: String {
@@ -39,6 +43,26 @@ actor OAuthClient {
         self.clientId = clientId
         self.clientSecret = clientSecret
         self.baseUrl = baseUrl
+        self.authorizeUrl = baseUrl + "/authorize"
+        self.tokenUrl = baseUrl + "/token"
+        self.challengeMethod = challengeMethod
+    }
+
+    /// A client whose endpoints come from a contract (NyoraTrackerContract) as full URLs.
+    init(
+        id: String,
+        clientId: String,
+        clientSecret: String? = nil,
+        authorizeUrl: String,
+        tokenUrl: String,
+        challengeMethod: OAuthCodeChallengeMethod = .plain
+    ) {
+        self.id = id
+        self.clientId = clientId
+        self.clientSecret = clientSecret
+        self.baseUrl = tokenUrl.lastIndex(of: "/").map { String(tokenUrl[..<$0]) } ?? tokenUrl
+        self.authorizeUrl = authorizeUrl
+        self.tokenUrl = tokenUrl
         self.challengeMethod = challengeMethod
     }
 
@@ -48,7 +72,7 @@ actor OAuthClient {
         redirectUri: String? = nil,
         extraQueryItems: [String: String]? = nil
     ) -> URL? {
-        guard let url = URL(string: baseUrl + path) else { return nil }
+        guard let url = URL(string: path == "/authorize" ? authorizeUrl : baseUrl + path) else { return nil }
         var components = URLComponents(url: url, resolvingAgainstBaseURL: true)
         var queryItems = [
             URLQueryItem(name: "client_id", value: clientId),
@@ -74,7 +98,7 @@ actor OAuthClient {
 // MARK: - Tokens
 extension OAuthClient {
     func getAccessToken(authCode: String, redirectUri: String? = nil) async -> OAuthResponse? {
-        guard let url = URL(string: baseUrl + "/token") else { return nil }
+        guard let url = URL(string: tokenUrl) else { return nil }
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         var body = [

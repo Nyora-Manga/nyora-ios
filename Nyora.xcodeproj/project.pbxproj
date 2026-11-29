@@ -195,6 +195,7 @@
 		FB0E1CC7288A5A2300B67BA9 /* TrackUpdate.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB0E1CC6288A5A2300B67BA9 /* TrackUpdate.swift */; };
 		FB0E1CC8288A5A2300B67BA9 /* TrackUpdate.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB0E1CC6288A5A2300B67BA9 /* TrackUpdate.swift */; };
 		FB0E1CCA288AE50700B67BA9 /* OAuthTracker.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB0E1CC9288AE50700B67BA9 /* OAuthTracker.swift */; };
+		3C7E5A1D9B2F4C6E8A0B1D2F /* NyoraTrackerContract.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D8F6B2E0C3A5D7F9B1C2E3A /* NyoraTrackerContract.swift */; };
 		FB0E1CCB288AE50700B67BA9 /* OAuthTracker.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB0E1CC9288AE50700B67BA9 /* OAuthTracker.swift */; };
 		FB0E1CCE288AE9B000B67BA9 /* AniListTracker.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB0E1CCD288AE9B000B67BA9 /* AniListTracker.swift */; };
 		FB0E1CD1288AEA5B00B67BA9 /* AniListApi.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB0E1CD0288AEA5B00B67BA9 /* AniListApi.swift */; };
@@ -847,6 +848,7 @@
 		FB0CAA6928A9BB9C0024561A /* ReaderViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReaderViewController.swift; sourceTree = "<group>"; };
 		FB0E1CC6288A5A2300B67BA9 /* TrackUpdate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrackUpdate.swift; sourceTree = "<group>"; };
 		FB0E1CC9288AE50700B67BA9 /* OAuthTracker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OAuthTracker.swift; sourceTree = "<group>"; };
+		4D8F6B2E0C3A5D7F9B1C2E3A /* NyoraTrackerContract.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = NyoraTrackerContract.swift; sourceTree = "<group>"; };
 		FB0E1CCD288AE9B000B67BA9 /* AniListTracker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AniListTracker.swift; sourceTree = "<group>"; };
 		FB0E1CD0288AEA5B00B67BA9 /* AniListApi.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AniListApi.swift; sourceTree = "<group>"; };
 		FB0E1CD3288AEA8A00B67BA9 /* AniListQueries.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AniListQueries.swift; sourceTree = "<group>"; };
@@ -2430,6 +2432,7 @@
 				FBD6A4072858D365007116C9 /* TrackerManager.swift */,
 				FBD6A40A2858D371007116C9 /* Tracker.swift */,
 				FB0E1CC9288AE50700B67BA9 /* OAuthTracker.swift */,
+				4D8F6B2E0C3A5D7F9B1C2E3A /* NyoraTrackerContract.swift */,
 				FB1A4E632E78A82D006F4BA8 /* EnhancedTracker.swift */,
 				FB619E3E2E94A61D00E3B565 /* PageTracker.swift */,
 				A394EB074C10FD7002E24C6E /* UsernamePasswordTracker.swift */,
@@ -2985,6 +2988,7 @@
 				FB0CAA5A28A93DD50024561A /* CoreDataManager+History.swift in Sources */,
 				48177B922B75C67300AD41B4 /* MangaUpdateObject.swift in Sources */,
 				FB0E1CCA288AE50700B67BA9 /* OAuthTracker.swift in Sources */,
+				3C7E5A1D9B2F4C6E8A0B1D2F /* NyoraTrackerContract.swift in Sources */,
 				FB82A5C62DF874D500366BC8 /* LocalFileDataManager.swift in Sources */,
 				FB7B7ED4278CE692001E6EAF /* Source.swift in Sources */,
 				FBE578F728983C3C00F9F1B5 /* OldMangaCollectionViewController.swift in Sources */,

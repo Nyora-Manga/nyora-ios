@@ -7,128 +7,6 @@
 
 import Foundation
 
-enum AniListQueries {
-    static let searchQuery = """
-    query ($search: String) {
-      Page(perPage: 20) {
-        media(search: $search, type: MANGA, isAdult: false) {
-          id
-          title {
-            userPreferred
-          }
-          description
-          status
-          format
-          coverImage {
-            medium
-          }
-          mediaListEntry {
-            id
-          }
-        }
-      }
-    }
-    """
-
-    static let searchQueryNsfw = """
-    query ($search: String) {
-      Page(perPage: 20) {
-        media(search: $search, type: MANGA) {
-          id
-          title {
-            userPreferred
-          }
-          description
-          status
-          format
-          coverImage {
-            medium
-          }
-          mediaListEntry {
-            id
-          }
-        }
-      }
-    }
-    """
-
-    static let mediaQuery = """
-    query ($id: Int) {
-      Media(id: $id) {
-        id
-        title {
-          userPreferred
-        }
-        description
-        status
-        format
-        coverImage {
-          medium
-        }
-      }
-    }
-    """
-
-    static let mediaStatusQuery = """
-    query ($id: Int) {
-      Media(id: $id) {
-        chapters
-        volumes
-        mediaListEntry {
-          status
-          score(format: POINT_100)
-          progress
-          progressVolumes
-          startedAt {
-            year
-            month
-            day
-          }
-          completedAt {
-            year
-            month
-            day
-          }
-        }
-      }
-    }
-    """
-
-    static let updateMediaQuery = """
-    mutation (
-     $id: Int,
-     $status: MediaListStatus,
-     $progress: Int,
-     $volumes: Int,
-     $score: Int,
-     $startedAt: FuzzyDateInput,
-     $completedAt: FuzzyDateInput
-    ) {
-     SaveMediaListEntry(
-       mediaId: $id,
-       status: $status,
-       progress: $progress,
-       progressVolumes: $volumes,
-       scoreRaw: $score,
-       startedAt: $startedAt,
-       completedAt: $completedAt
-     ) {
-       id
-     }
-    }
-    """
-
-    static let viewerQuery = """
-    query {
-      Viewer {
-        mediaListOptions {
-          scoreFormat
-        }
-      }
-    }
-    """
-}
-
 struct GraphQLQuery: Codable, Sendable {
     var query: String
 }
@@ -148,8 +26,12 @@ struct GraphQLError: Codable, Sendable {
     var status: Int
 }
 
+// Variables for NyoraTrackerContract.AniList documents. Optional fields that are nil are left out
+// of the encoded JSON, so AniList treats the argument as absent.
 struct AniListSearchVars: Codable, Sendable {
     var search: String
+    var perPage: Int?
+    var isAdult: Bool?
 }
 
 struct AniListUpdateMediaVars: Codable, Sendable {
@@ -160,6 +42,16 @@ struct AniListUpdateMediaVars: Codable, Sendable {
     var score: Int?
     var startedAt: AniListDate?
     var completedAt: AniListDate?
+
+    enum CodingKeys: String, CodingKey {
+        case id = "mediaId"
+        case status
+        case progress
+        case volumes = "progressVolumes"
+        case score = "scoreRaw"
+        case startedAt
+        case completedAt
+    }
 }
 
 struct AniListSearchResponse: Codable, Sendable {

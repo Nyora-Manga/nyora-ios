@@ -22,7 +22,8 @@ actor AniListApi {
         id: "anilist",
         clientId: "46413",
         clientSecret: "1g354gn5JLiP0b0CyIJLk4SHCfq5d9Zip2ufxGHj",
-        baseUrl: "https://anilist.co/api/v2/oauth",
+        authorizeUrl: NyoraTrackerContract.AniList.oauthAuthorizeURL,
+        tokenUrl: NyoraTrackerContract.AniList.oauthTokenURL,
         challengeMethod: .none
     )
 
@@ -30,27 +31,25 @@ actor AniListApi {
 }
 
 // MARK: - Data
+// Every document and URL comes from the generated NyoraTrackerContract.
 extension AniListApi {
     func search(query: String, nsfw: Bool = true) async -> ALPage? {
         let response: GraphQLResponse<AniListSearchResponse>? = await request(
             GraphQLVariableQuery(
-                query: nsfw ? AniListQueries.searchQueryNsfw : AniListQueries.searchQuery,
-                variables: AniListSearchVars(search: query)
+                query: NyoraTrackerContract.AniList.search.document,
+                variables: AniListSearchVars(search: query, perPage: 20, isAdult: nsfw ? nil : false)
             )
         )
         return response?.data?.Page
     }
 
     func getMedia(id: Int) async -> Media? {
-        let response: GraphQLResponse<AniListMediaStatusResponse>? = await request(
-            GraphQLVariableQuery(query: AniListQueries.mediaQuery, variables: AniListMediaStatusVars(id: id))
-        )
-        return response?.data?.Media
+        await getMediaState(id: id)
     }
 
     func getMediaState(id: Int) async -> Media? {
         let response: GraphQLResponse<AniListMediaStatusResponse>? = await request(
-            GraphQLVariableQuery(query: AniListQueries.mediaStatusQuery, variables: AniListMediaStatusVars(id: id))
+            GraphQLVariableQuery(query: NyoraTrackerContract.AniList.media.document, variables: AniListMediaStatusVars(id: id))
         )
         return response?.data?.Media
     }
@@ -59,7 +58,7 @@ extension AniListApi {
     func update(media: Int, update: TrackUpdate) async -> GraphQLResponse<AniListUpdateResponse>? {
         await request(
             GraphQLVariableQuery(
-                query: AniListQueries.updateMediaQuery,
+                query: NyoraTrackerContract.AniList.saveEntry.document,
                 variables: AniListUpdateMediaVars(
                     id: media,
                     status: update.status != nil ? getStatusString(status: update.status!) : nil,
@@ -75,13 +74,13 @@ extension AniListApi {
 
     func getUser() async -> User? {
         let response: GraphQLResponse<AniListViewerResponse>? = await request(
-            GraphQLQuery(query: AniListQueries.viewerQuery)
+            GraphQLQuery(query: NyoraTrackerContract.AniList.viewer.document)
         )
         return response?.data?.Viewer
     }
 
     private func request<T: Codable & Sendable, D: Encodable>(_ data: D) async -> GraphQLResponse<T>? {
-        let url = URL(string: "https://graphql.anilist.co")!
+        let url = URL(string: NyoraTrackerContract.AniList.graphqlURL)!
         var request = await oauth.authorizedRequest(for: url)
 
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")

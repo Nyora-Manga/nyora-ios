@@ -69,7 +69,7 @@ final class MyAnimeListTracker: OAuthTracker {
         guard let status = manga.myListStatus else { return TrackState() }
         return TrackState(
             score: status.score,
-            status: getStatus(statusString: status.status ?? ""),
+            status: getStatus(statusString: status.status ?? "", isRereading: status.isRereading ?? false),
             lastReadChapter: status.numChaptersRead != nil ? Float(status.numChaptersRead!) : nil,
             lastReadVolume: status.numVolumesRead,
             totalChapters: manga.numChapters == 0 ? nil : manga.numChapters,
@@ -112,26 +112,19 @@ final class MyAnimeListTracker: OAuthTracker {
 }
 
 private extension MyAnimeListTracker {
-    func getStatus(statusString: String) -> TrackStatus? {
-        switch statusString {
-            case "reading": return .reading
-            case "plan_to_read": return .planning
-            case "completed": return .completed
-            case "on_hold": return .paused
-            case "dropped": return .dropped
-            default: return nil
-        }
+    // MAL has no re-reading status: it is "reading" with is_rereading set (NyoraTrackingStatus).
+    static let statuses: [(TrackStatus, NyoraTrackingStatus)] = [
+        (.reading, .reading), (.planning, .planned), (.completed, .completed),
+        (.paused, .onHold), (.dropped, .dropped), (.rereading, .reReading)
+    ]
+
+    func getStatus(statusString: String, isRereading: Bool = false) -> TrackStatus? {
+        guard let status = NyoraTrackingStatus.fromMal(statusString, rereading: isRereading) else { return nil }
+        return Self.statuses.first { $0.1 == status }?.0
     }
 
     func getStatusString(status: TrackStatus) -> String? {
-        switch status.rawValue {
-            case 1: return "reading"
-            case 2: return "plan_to_read"
-            case 3: return "completed"
-            case 4: return "on_hold"
-            case 5: return "dropped"
-            default: return nil
-        }
+        Self.statuses.first { $0.0 == status }?.1.mal
     }
 
     func getPublishingStatus(statusString: String) -> PublishingStatus {

@@ -11,14 +11,15 @@ import CryptoKit
 actor MyAnimeListApi {
     private let decoder = JSONDecoder()
 
-    let baseApiUrl = "https://api.myanimelist.net/v2"
+    let baseApiUrl = NyoraTrackerContract.MAL.apiURL
 
     // Nyora MyAnimeList OAuth client — register your app (PKCE) at
     // myanimelist.net/apiconfig with redirect nyora://myanimelist-auth.
     nonisolated let oauth = OAuthClient(
         id: "myanimelist",
         clientId: "f3fec032a062ca0ba0c37330ca63730a",
-        baseUrl: "https://myanimelist.net/v1/oauth2",
+        authorizeUrl: NyoraTrackerContract.MAL.oauthAuthorizeURL,
+        tokenUrl: NyoraTrackerContract.MAL.oauthTokenURL,
         challengeMethod: .plain
     )
 
@@ -29,7 +30,7 @@ actor MyAnimeListApi {
     func refreshAccessToken() async -> OAuthResponse? {
         guard let refreshToken = await oauth.tokens?.refreshToken else { return nil }
 
-        guard let url = URL(string: oauth.baseUrl + "/token") else { return nil }
+        guard let url = URL(string: oauth.tokenUrl) else { return nil }
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.httpBody = [
@@ -63,7 +64,7 @@ actor MyAnimeListApi {
             // refresh access token
             if await refreshAccessToken() != nil {
                 // try request again with refreshed token
-                let newAuthorization = await oauth.authorizedRequest(for: URL(string: oauth.baseUrl + "/token")!)
+                let newAuthorization = await oauth.authorizedRequest(for: URL(string: oauth.tokenUrl)!)
                     .value(forHTTPHeaderField: "Authorization")
                 if let newAuthorization {
                     var newRequest = urlRequest
@@ -82,46 +83,42 @@ actor MyAnimeListApi {
 }
 
 // MARK: - Data
+// Every path, fields value and the update method come from the generated NyoraTrackerContract.
 extension MyAnimeListApi {
     func search(query: String) async -> MyAnimeListSearchResponse? {
-        guard var url = URL(string: baseApiUrl + "/manga") else { return nil }
+        guard var url = URL(string: baseApiUrl + NyoraTrackerContract.MAL.searchPath) else { return nil }
         url.queryParameters = [
-            "q": query.take(first: 64), // Search query can't be greater than 64 characters
+            "q": NyoraTrackerContract.MAL.searchQuery(query),
             "nsfw": "true"
         ]
         return try? await self.request(url: url)
     }
 
-    func getMangaDetails(id: Int) async -> MyAnimeListManga? {
-        guard var url = URL(string: baseApiUrl + "/manga/\(id)") else { return nil }
-        url.queryParameters = [
-            "fields": "id,title,synopsis,num_chapters,main_picture,status,media_type,start_date,my_list_status"
-        ]
+    /// The manga with every field any caller reads, including the viewer's list status.
+    func getManga(id: Int) async -> MyAnimeListManga? {
+        guard var url = URL(string: baseApiUrl + NyoraTrackerContract.MAL.mangaPath(id)) else { return nil }
+        url.queryParameters = ["fields": NyoraTrackerContract.MAL.mangaFields]
         return try? await self.request(url: url)
+    }
+
+    func getMangaDetails(id: Int) async -> MyAnimeListManga? {
+        await getManga(id: id)
     }
 
     func getMangaWithStatus(id: Int) async -> MyAnimeListManga? {
-        guard var url = URL(string: baseApiUrl + "/manga/\(id)") else { return nil }
-        url.queryParameters = [
-            "fields": "num_volumes,num_chapters,my_list_status"
-        ]
-        return try? await self.request(url: url)
+        await getManga(id: id)
     }
 
     func getMangaStatus(id: Int) async -> MyAnimeListMangaStatus? {
-        guard var url = URL(string: baseApiUrl + "/manga/\(id)") else { return nil }
-        url.queryParameters = [
-            "fields": "my_list_status"
-        ]
-        return (try? await self.request(url: url) as MyAnimeListManga)?.myListStatus
+        await getManga(id: id)?.myListStatus
     }
 
     func updateMangaStatus(id: Int, status: MyAnimeListMangaStatus) async {
-        guard let url = URL(string: baseApiUrl + "/manga/\(id)/my_list_status") else { return }
+        guard let url = URL(string: baseApiUrl + NyoraTrackerContract.MAL.listStatusPath(id)) else { return }
         var request = await oauth.authorizedRequest(for: url)
-        request.httpMethod = "PATCH"
+        request.httpMethod = NyoraTrackerContract.MAL.updateListStatusMethod
         request.httpBody = status.percentEncoded()
-        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        request.setValue(NyoraTrackerContract.MAL.updateListStatusContentType, forHTTPHeaderField: "Content-Type")
         _ = try? await self.requestData(urlRequest: request)
     }
 }
