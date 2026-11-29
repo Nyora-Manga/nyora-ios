@@ -17,30 +17,13 @@ import UIKit
 
 /// Canonical data-source identity plus retired parser aliases used only during migration.
 enum NyoraSourceIdentity {
-    private static let stableLegacyNameSuffix = ".nyoraLegacySyncName"
-
-    static func stableLegacyNameKey(for sourceId: String) -> String {
-        sourceId + stableLegacyNameSuffix
-    }
-
-    /// Exactly the name the pre-data-driven sync code emitted for an installed identity.
-    static func historicalSyncName(for storedIdentity: String) -> String {
-        storedIdentity.hasPrefix("parser:")
-            ? String(storedIdentity.dropFirst("parser:".count))
-            : storedIdentity
-    }
-
+    /// Preserve the catalogue identity; aliases belong only to the one-time migration.
     static func canonicalDataId(_ value: String) -> String {
-        let bare = unwrap(value)
-        let canonical = switch bare.lowercased() {
-            case "asurascans_us": "asurascans"
-            case "komikindo-info": "mangasusuku"
-            default: bare.lowercased()
-        }
-        return "data:\(canonical)"
+        let bare = value.hasPrefix("data:") ? String(value.dropFirst("data:".count)) : value
+        return "data:\(bare.lowercased())"
     }
 
-    static func legacyParserId(_ value: String) -> String {
+    private static func legacyParserId(_ value: String) -> String {
         let bare = unwrap(value)
         let name = switch bare.lowercased() {
             case "manganelo": "MANGANELO_COM"
@@ -372,14 +355,25 @@ actor NyoraHelper {
         #endif
     }
 
-    /// The engine's full source catalog — returned AS-IS, no iOS-side filtering. The engine already
-    /// mirrors nyora-android's catalog (all installable sources minus android's DEAD_SOURCES), so the
-    /// app shows exactly what android shows. (Previously an extra iOS `NyoraBlockedSources` health-list
-    /// hid ~570 of them, which is why sources like ManhuaUS were missing.)
+    /// The engine's full source catalog — returned AS-IS, no iOS-side filtering. The engine applies
+    /// the shared CatalogueGate with the iOS policy (dead and broken rows hidden, Cloudflare Wall-B
+    /// kept because the app solves it on the device) and reports what it could not render. A gap
+    /// there means the framework was built from an engine set older than its catalogue; it is logged
+    /// and kept in `lastCatalogAudit` so Settings can show "N sources need an app update".
     func catalog() async throws -> [NyoraCatalogEntry] {
         let res: NyoraCatalogResponse = try await get("sources/catalog")
+        if let audit = res.audit {
+            NyoraHelper.lastCatalogAudit = audit
+            if !audit.complete {
+                let gaps = audit.unsupportedEngines.map { "\($0.engine) (\($0.rows))" }.joined(separator: ", ")
+                LogManager.logger.warn("Nyora engine catalog: \(audit.unsupportedRows) sources need an engine this build lacks: \(gaps)")
+            }
+        }
         return res.entries
     }
+
+    /// The last audit the engine returned with its catalog; nil until the first catalog load.
+    nonisolated(unsafe) static var lastCatalogAudit: NyoraCatalogAudit?
 
     func replaceCatalogue(json: String) async throws -> [NyoraCatalogEntry] {
         let res: NyoraCatalogResponse = try await get(
@@ -665,7 +659,11 @@ struct NyoraCatalogEntry: Decodable, Sendable, Identifiable, Hashable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        id = NyoraSourceIdentity.canonicalDataId(try c.decode(String.self, forKey: .id))
+        let canonicalID = NyoraSourceIdentity.canonicalDataId(try c.decode(String.self, forKey: .id))
+        guard (try? NyoraBackupIdentity.requireRemoteSourceID(canonicalID)) != nil else {
+            throw DecodingError.dataCorruptedError(forKey: .id, in: c, debugDescription: "Invalid catalogue source identity")
+        }
+        id = canonicalID
         name = try c.decode(String.self, forKey: .name)
         lang = (try? c.decode(String.self, forKey: .lang)) ?? ""
         isNsfw = (try? c.decode(Bool.self, forKey: .isNsfw)) ?? false
@@ -698,6 +696,26 @@ struct NyoraCatalogEntry: Decodable, Sendable, Identifiable, Hashable {
 
 private struct NyoraCatalogResponse: Decodable, Sendable {
     let entries: [NyoraCatalogEntry]
+    /// Absent from frameworks built before the audit existed.
+    let audit: NyoraCatalogAudit?
+}
+
+/// What the engine hid from the catalog and what it cannot render (CatalogueGate audit).
+struct NyoraCatalogAudit: Decodable, Sendable {
+    struct Gap: Decodable, Sendable {
+        let engine: String
+        let rows: Int
+        let ids: [String]
+    }
+    let platform: String
+    let visible: Int
+    let hiddenBroken: Int
+    let hiddenDead: Int
+    let hiddenCloudflareWallB: Int
+    let unsupportedRows: Int
+    let unsupportedEngines: [Gap]
+    let bundledEngines: [String]
+    let complete: Bool
 }
 
 private struct NyoraBrowseResponse: Decodable, Sendable {
