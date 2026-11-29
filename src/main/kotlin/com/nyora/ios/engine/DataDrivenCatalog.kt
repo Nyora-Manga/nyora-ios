@@ -1,13 +1,19 @@
 package com.nyora.ios.engine
 
 import app.nyora.core.model.SortOrder
+import app.nyora.data.catalogue.CatalogueAudit
+import app.nyora.data.catalogue.CatalogueGate
+import app.nyora.data.catalogue.ClientPlatform
+import app.nyora.data.catalogue.GatePolicy
+import app.nyora.data.catalogue.RowGate
+import app.nyora.data.catalogue.Verdict
 import app.nyora.data.engine.ContentType
 import app.nyora.data.engine.EngineConfig
 import app.nyora.data.engine.EngineId
-import app.nyora.data.engine.EngineRegistry
 import app.nyora.data.engine.FilterCapabilities
 import app.nyora.data.engine.SourceDef
 import app.nyora.data.engine.StaticTag
+import java.util.Locale
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -24,14 +30,26 @@ data class DataDrivenSource(
     val imageHeaders: Map<String, String>,
 )
 
+/**
+ * The catalogue the iOS app browses. Row admission is decided by the shared [CatalogueGate] with
+ * the iOS platform policy (the app solves Cloudflare on the device, so Wall-B rows stay visible), and
+ * every parse records a [CatalogueAudit]: what was hidden, and which engine keys this framework has
+ * no engine for. The app reads the audit from `sources/catalog` / `sources/audit`, so a framework
+ * built from a stale engine set reports the gap instead of silently showing fewer sources.
+ */
 class DataDrivenCatalog(
     bundledJson: String = readBundledCatalogue(),
     private val blockedIds: Set<String> = readBlockedSourceIds(),
+    private val platform: ClientPlatform = ClientPlatform.IOS,
 ) {
-    data class Snapshot(val entries: List<DataDrivenSource>, val revision: Long)
+    data class Snapshot(val entries: List<DataDrivenSource>, val revision: Long, val audit: CatalogueAudit)
+
+    data class Parsed(val entries: List<DataDrivenSource>, val audit: CatalogueAudit)
+
+    private val policy = GatePolicy(deadIds = blockedIds)
 
     @Volatile
-    private var state = Snapshot(parse(bundledJson), revision = 0)
+    private var state = parse(bundledJson).let { Snapshot(it.entries, revision = 0, audit = it.audit) }
 
     fun entries(): List<DataDrivenSource> = synchronized(this) { state.entries }
 
@@ -41,16 +59,18 @@ class DataDrivenCatalog(
 
     fun snapshot(): Snapshot = synchronized(this) { state }
 
-    fun validate(json: String): List<DataDrivenSource> = parse(json)
+    fun audit(): CatalogueAudit = synchronized(this) { state.audit }
+
+    fun validate(json: String): List<DataDrivenSource> = parse(json).entries
 
     fun replace(json: String): Snapshot {
         val parsed = parse(json)
         return synchronized(this) {
-            Snapshot(parsed, state.revision + 1).also { state = it }
+            Snapshot(parsed.entries, state.revision + 1, parsed.audit).also { state = it }
         }
     }
 
-    private fun parse(json: String): List<DataDrivenSource> {
+    private fun parse(json: String): Parsed {
         val rows = try {
             JSONObject(json).optJSONArray("sources")
                 ?: throw IllegalArgumentException("Data-driven catalogue must contain a sources array")
@@ -60,22 +80,22 @@ class DataDrivenCatalog(
             throw IllegalArgumentException("Invalid data-driven catalogue", error)
         }
 
+        val gates = ArrayList<RowGate>(rows.length())
         val supported = buildList {
             val seen = mutableSetOf<String>()
             for (index in 0 until rows.length()) {
                 val row = rows.getJSONObject(index)
-                if (row.optBoolean("broken", false)) continue
-                val engineKey = row.optString("engine").trim().lowercase()
-                if (!EngineRegistry.supports(engineKey)) continue
-                val catalogueId = row.optString("id").trim()
-                require(catalogueId.isNotEmpty()) { "Data-driven source id is blank" }
-                if (catalogueId.uppercase() in blockedIds) continue
-                require(seen.add(catalogueId.lowercase())) { "Duplicate data-driven source id: $catalogueId" }
-                add(row.toDataDrivenSource(catalogueId, engineKey))
+                val gate = RowGate.of(row)
+                gates += gate
+                val catalogueId = gate.id
+                require(catalogueId.matches(Regex("[A-Za-z0-9][A-Za-z0-9._-]*"))) { "Invalid data-driven source id: $catalogueId" }
+                if (CatalogueGate.verdict(gate, platform, policy) != Verdict.VISIBLE) continue
+                require(seen.add(catalogueId.lowercase(Locale.ROOT))) { "Duplicate data-driven source id: $catalogueId" }
+                add(row.toDataDrivenSource(catalogueId, gate.engine))
             }
         }
         require(supported.isNotEmpty()) { "Data-driven catalogue contains no supported sources" }
-        return supported
+        return Parsed(supported, CatalogueGate.audit(gates, platform, policy))
     }
 
     companion object {
@@ -124,7 +144,7 @@ private fun JSONObject.toDataDrivenSource(catalogueId: String, engineKey: String
         rawConfig = rawConfig,
     )
     return DataDrivenSource(
-        id = "data:$catalogueId",
+        id = "data:${catalogueId.lowercase(Locale.ROOT)}",
         catalogueId = catalogueId,
         name = definition.name,
         language = definition.lang,

@@ -18,9 +18,13 @@ import okhttp3.ResponseBody.Companion.toResponseBody
  * callback wired up by [NyoraNativeEntry] — and synthesize an OkHttp [Response] from the
  * result. OkHttp never opens a socket.
  *
- * Known PoC limitations (see NATIVE_IOS.md):
+ * Transport facts (see NATIVE_IOS.md):
  *  - Cookies are managed by URLSession's HTTPCookieStorage, not an OkHttp CookieJar.
- *  - Cloudflare "Just a moment" interstitials are not solved on iOS yet.
+ *  - Cloudflare "Just a moment" interstitials are cleared on the Swift side: NyoraLocalEngine
+ *    recognises the challenge response, runs NyoraCloudflareSolver (hidden WKWebView, interactive
+ *    sheet when a human is needed) and retries with the earned cf_clearance and matching
+ *    User-Agent before the response reaches this interceptor. That is why the iOS catalogue keeps
+ *    Cloudflare Wall-B sources (CatalogueGate: ClientPlatform.IOS solves Cloudflare).
  */
 object NativeHttpTransport {
 

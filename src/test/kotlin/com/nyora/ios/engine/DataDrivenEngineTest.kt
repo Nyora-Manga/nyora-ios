@@ -27,6 +27,12 @@ class DataDrivenEngineTest {
 
         val catalogue = objectValue(bridge.handle("sources/catalog", emptyMap()))
         assertEquals("data:alpha", catalogue["entries"]!!.jsonArray.single().jsonObject["id"]!!.jsonPrimitive.content)
+        val audit = catalogue["audit"]!!.jsonObject
+        assertEquals("ios", audit["platform"]!!.jsonPrimitive.content)
+        assertEquals(1, audit["visible"]!!.jsonPrimitive.content.toInt())
+        assertEquals(true, audit["complete"]!!.jsonPrimitive.content.toBoolean())
+        assertTrue(audit["bundledEngines"]!!.jsonArray.size >= 49)
+        assertEquals(0, objectValue(bridge.handle("sources/audit", emptyMap()))["unsupportedRows"]!!.jsonPrimitive.content.toInt())
 
         val browse = objectValue(bridge.handle("sources/popular", mapOf("id" to "data:alpha", "page" to "2")))
         assertEquals(1, fake.popularPage)
@@ -65,6 +71,15 @@ class DataDrivenEngineTest {
         val actual = browse["entries"]!!.jsonArray.single().jsonObject["id"]!!.jsonPrimitive.content
 
         assertEquals(legacyMangaId("ALPHA", "/series/1").toString(), actual)
+    }
+
+    @Test
+    fun rejectsRetiredAndNoncanonicalSourceReferencesAtRuntime() {
+        val bridge = DataDrivenEngine(DataDrivenCatalog(catalogueJson)) { FakeSourceEngine() }
+        for (id in listOf("parser:ALPHA", "script:alpha", "JS_alpha", "DD_ALPHA", "alpha", "data:ALPHA")) {
+            val result = objectValue(bridge.handle("sources/popular", mapOf("id" to id)))
+            assertTrue("error" in result, "Accepted retired source identity: $id")
+        }
     }
 
     @Test

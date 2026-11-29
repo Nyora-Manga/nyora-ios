@@ -16,8 +16,10 @@ NyoraSourceRunner (data:<catalogue-id>)
 discarded only after a valid replacement. `sources/catalog`, browse, search, details, pages, headers,
 and the no-op install route retain the existing JSON wire shapes.
 
-Current source references are `data:<catalogue-id>`. The old parser name is retained solely for the
-stable manga hash and Mihon/sync compatibility boundary.
+Current source references are `data:<lowercase-catalogue-id>`; retired parser/script aliases are
+rejected by the runtime. The engine's local manga DTO retains its historical numeric hash, while
+Swift uses the source URL as its native manga key and computes separate canonical SHA-256 IDs
+for portable backup and sync. The local DTO hash is not a portable identity.
 
 ## Toolchain
 

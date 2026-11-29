@@ -98,6 +98,30 @@ data class PagesResponse(
 @Serializable
 data class CatalogResponse(
     val entries: List<EngineCatalogEntry>,
+    /** What this framework hid and what it cannot render; see PLATFORM_GATING.md in the data repo. */
+    val audit: EngineAudit? = null,
+)
+
+/** Per-engine gap: catalogue rows whose engine key this framework was built without. */
+@Serializable
+data class EngineAuditGap(
+    val engine: String,
+    val rows: Int,
+    val ids: List<String>,
+)
+
+@Serializable
+data class EngineAudit(
+    val platform: String,
+    val visible: Int,
+    val hiddenBroken: Int,
+    val hiddenDead: Int,
+    val hiddenCloudflareWallB: Int,
+    val unsupportedRows: Int,
+    val unsupportedEngines: List<EngineAuditGap>,
+    /** Engine keys compiled into this framework, for support reports. */
+    val bundledEngines: List<String>,
+    val complete: Boolean,
 )
 
 @Serializable
