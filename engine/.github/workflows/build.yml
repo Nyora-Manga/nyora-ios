@@ -1,0 +1,99 @@
+name: Engine
+
+# Tests the bundled data-driven catalogue and engines, then publishes the device framework.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Build the xcframework and publish a release"
+        type: boolean
+        default: false
+  repository_dispatch:
+    types: [sources-updated]
+  schedule:
+    # Weekly safety net in case a dispatch is ever missed.
+    - cron: '0 6 * * 1'
+
+concurrency:
+  group: engine-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    outputs:
+      data_revision: ${{ steps.data.outputs.revision }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - name: Refresh catalogue on source updates
+        if: github.event_name == 'repository_dispatch' || github.event_name == 'schedule'
+        run: git submodule update --remote data
+      - name: Record tested catalogue revision
+        id: data
+        run: echo "revision=$(git -C data rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Test the data-driven engine
+        run: ./gradlew test --no-daemon --console=plain
+
+  xcframework:
+    needs: test
+    if: >-
+      github.event_name == 'repository_dispatch' ||
+      github.event_name == 'schedule' ||
+      (github.event_name == 'workflow_dispatch' && inputs.publish) ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - name: Use the tested catalogue revision
+        env:
+          DATA_REVISION: ${{ needs.test.outputs.data_revision }}
+        run: |
+          git -C data fetch origin "$DATA_REVISION"
+          git -C data checkout "$DATA_REVISION"
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v6
+
+      # Gluon GraalVM 22.1.0.1 (Java 17) — the only combination Substrate's iOS backend
+      # supports; newer GraalVM releases dropped the iOS target.
+      - name: Install Gluon GraalVM
+        run: |
+          mkdir -p "$HOME/.gluon/graalvm" && cd "$HOME/.gluon/graalvm"
+          curl -fsSL -o gluon.zip \
+            https://github.com/gluonhq/graal/releases/download/gluon-22.1.0.1-Final/graalvm-svm-java17-darwin-gluon-22.1.0.1-Final.zip
+          unzip -q gluon.zip && rm gluon.zip
+          echo "GRAALVM_HOME=$(find "$PWD" -maxdepth 3 -type d -path "*/Contents/Home" | head -1)" >> "$GITHUB_ENV"
+
+      - name: Build xcframework (device arm64)
+        run: OUT_DIR="$GITHUB_WORKSPACE/dist" ./scripts/buildIosXcframework.sh
+
+      - name: Package
+        run: cd dist && zip -qry NyoraEngine.xcframework.zip NyoraEngine.xcframework
+
+      # nyora-ios CI downloads this asset instead of carrying the binary in the app repo.
+      - name: Publish rolling release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: engine-latest
+          name: Engine (latest)
+          files: dist/NyoraEngine.xcframework.zip
+          fail_on_unmatched_files: true

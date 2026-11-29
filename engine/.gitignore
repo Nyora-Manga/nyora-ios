@@ -1,0 +1,6 @@
+build/
+dist/
+.gradle/
+.kotlin/
+DerivedData/
+*.class
