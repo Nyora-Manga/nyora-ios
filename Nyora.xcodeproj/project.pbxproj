@@ -82,6 +82,7 @@
 		723D3AFE2E0DC5C4003ED4CF /* DownloadedMangaView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 723D3AFC2E0DC5C4003ED4CF /* DownloadedMangaView.swift */; };
 		72B441A44F9DBC7456D9FEF0 /* NyoraSyncClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 182FEAFBF2A567E7315C454A /* NyoraSyncClient.swift */; };
 		45ACB3567B981EA059CFF3E8 /* NyoraSyncSchema.swift in Sources */ = {isa = PBXBuildFile; fileRef = 23E40A5BC338533447C2FB00 /* NyoraSyncSchema.swift */; };
+		51FE24D2E7C4BEBB2EF6126A /* NyoraSyncCursor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8C3BA6AEA434940E9249F21C /* NyoraSyncCursor.swift */; };
 		72D7D349B54F376B6197F22D /* NyoraSource.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1E880AAAE669C883263D2A7 /* NyoraSource.swift */; };
 		742DDD08314C06C1DC1C5DE2 /* KitsuLoginView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D24F8A39F262259490AAFB2F /* KitsuLoginView.swift */; };
 		74387C470A4ACBE3D165605E /* NyoraAltTitleStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 36D50DB5E3F07D6265D54EDB /* NyoraAltTitleStore.swift */; };
@@ -716,6 +717,7 @@
 		577C14CF5F0C51FAAF83296E /* MTPolish.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MTPolish.swift; sourceTree = "<group>"; };
 		182FEAFBF2A567E7315C454A /* NyoraSyncClient.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = NyoraSyncClient.swift; sourceTree = "<group>"; };
 		23E40A5BC338533447C2FB00 /* NyoraSyncSchema.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = NyoraSyncSchema.swift; sourceTree = "<group>"; };
+		8C3BA6AEA434940E9249F21C /* NyoraSyncCursor.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = NyoraSyncCursor.swift; sourceTree = "<group>"; };
 		259AEEA262A257B43E68179D /* NavSection.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = NavSection.swift; sourceTree = "<group>"; };
 		2709857F2ABDF9DD3137E33C /* NyoraCardStyle.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = NyoraCardStyle.swift; sourceTree = "<group>"; };
 		2A3A5D830DD2C2ED379A4359 /* NyoraPillButtonStyle.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = NyoraPillButtonStyle.swift; sourceTree = "<group>"; };
@@ -1380,6 +1382,7 @@
 			children = (
 				182FEAFBF2A567E7315C454A /* NyoraSyncClient.swift */,
 				23E40A5BC338533447C2FB00 /* NyoraSyncSchema.swift */,
+				8C3BA6AEA434940E9249F21C /* NyoraSyncCursor.swift */,
 				88D04FA91678DC60A6F95C3F /* NyoraAccountView.swift */,
 				C073DAF8B78415A1EB6A0691 /* NyoraDeviceRelay.swift */,
 				9195FD8686B5C5EF6142ADAD /* NyoraStartView.swift */,
@@ -3219,6 +3222,7 @@
 				D25477168BD5C13D55CFD9D6 /* TranslationController.swift in Sources */,
 				72B441A44F9DBC7456D9FEF0 /* NyoraSyncClient.swift in Sources */,
 				45ACB3567B981EA059CFF3E8 /* NyoraSyncSchema.swift in Sources */,
+				51FE24D2E7C4BEBB2EF6126A /* NyoraSyncCursor.swift in Sources */,
 				444172AB210678DDF474D1B2 /* NyoraAccountView.swift in Sources */,
 				DC4F70CA47A4AFD3B3C0A0E0 /* ColorFilterProcessor.swift in Sources */,
 				B2260FD21C1E03EC27FE7011 /* ColorFilterConfigView.swift in Sources */,

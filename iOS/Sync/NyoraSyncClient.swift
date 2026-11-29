@@ -347,8 +347,17 @@ final class NyoraSyncClient: ObservableObject {
         static let access = "nyora.sync.access"
         static let refresh = "nyora.sync.refresh"
         static let email = "nyora.sync.email"
-        static let lastPull = "nyora.sync.lastPull"
+        /// Pre-watermark builds stamped this after every full pull; it is only cleared now.
+        static let legacyLastPull = "nyora.sync.lastPull"
     }
+
+    /// Per-account pull watermark + applied-version ledger (see `NyoraSyncCursor`).
+    private let cursor = NyoraSyncCursor()
+
+    /// Server clock minus local clock, measured from each sync response's `Date` header. The pull
+    /// watermark is compared with server-side timestamps, so it is stamped in server time.
+    private var serverClockOffset: TimeInterval = 0
+    private var serverNow: Date { Date().addingTimeInterval(serverClockOffset) }
 
     @Published private(set) var email: String?
 
@@ -401,9 +410,10 @@ final class NyoraSyncClient: ObservableObject {
     }
 
     func signOut() {
-        for key in [Keys.access, Keys.refresh, Keys.email, Keys.lastPull] {
+        for key in [Keys.access, Keys.refresh, Keys.email, Keys.legacyLastPull] {
             UserDefaults.standard.removeObject(forKey: key)
         }
+        cursor.reset()
         email = nil
     }
 
@@ -440,6 +450,8 @@ final class NyoraSyncClient: ObservableObject {
         UserDefaults.standard.set(tokens.refresh_token, forKey: Keys.refresh)
         UserDefaults.standard.set(email, forKey: Keys.email)
         self.email = email
+        // A different account must never inherit this one's watermark or applied versions.
+        cursor.bind(account: NyoraSyncCursor.accountKey(email: email))
     }
 
     // MARK: - Generic sync wire
@@ -455,7 +467,11 @@ final class NyoraSyncClient: ObservableObject {
         req.httpBody = try JSONSerialization.data(withJSONObject: payload)
 
         let (data, response) = try await URLSession.shared.data(for: req)
-        let code = (response as? HTTPURLResponse)?.statusCode ?? -1
+        let http = response as? HTTPURLResponse
+        let code = http?.statusCode ?? -1
+        if let serverDate = NyoraSyncTimestamp.httpDate(http?.value(forHTTPHeaderField: "Date")) {
+            serverClockOffset = serverDate.timeIntervalSinceNow
+        }
         if code == 401, retry {
             let tokens = try await refreshGrant()
             store(tokens: tokens, email: email ?? "")
@@ -479,6 +495,80 @@ final class NyoraSyncClient: ObservableObject {
         if let since { payload["since"] = since }
         let res = try await syncRequest(payload)
         return res["data"] as? [[String: Any]] ?? []
+    }
+
+    // MARK: - Incremental pull session
+
+    /// One pull pass. Every table is selected with the same `since` (nil = full pull).
+    ///
+    /// `nyora_manga` rows are the parents of every other table, and an incremental page of a
+    /// child table can name a manga whose parent row did not change in that window. Parents are
+    /// resolved in three steps, the last only when needed (the helper always fetches the full
+    /// parent set; this does it at most once per sync, and only for a miss):
+    ///   1. the incremental `nyora_manga` page, fetched once and shared by every child pull;
+    ///   2. a local manga whose canonical id matches (it already knows its source and key);
+    ///   3. one full `nyora_manga` select.
+    private final class PullSession {
+        let since: String?
+        var mangaById: [String: [String: Any]] = [:]
+        var mangaPageFetched = false
+        var mangaComplete = false
+        var localMangaById: [String: [String: Any]]?
+
+        init(since: String?) { self.since = since }
+    }
+
+    private func pull(_ table: String, _ session: PullSession) async throws -> [[String: Any]] {
+        try await select(table: table, since: session.since)
+    }
+
+    /// Parent manga rows covering `ids` as far as they can be resolved (see `PullSession`).
+    private func parents(for ids: Set<String>, _ session: PullSession) async throws -> [String: [String: Any]] {
+        if !session.mangaPageFetched {
+            for row in try await select(table: NyoraSyncSchema.manga, since: session.since) {
+                if let id = row["id"] as? String { session.mangaById[id] = row }
+            }
+            session.mangaPageFetched = true
+            session.mangaComplete = session.since == nil
+        }
+        var missing = ids.subtracting(session.mangaById.keys)
+        if !missing.isEmpty {
+            if session.localMangaById == nil {
+                session.localMangaById = await CoreDataManager.shared.container.performBackgroundTask { context in
+                    Self.localMangaRows(context: context)
+                }
+            }
+            for id in missing {
+                if let row = session.localMangaById?[id] { session.mangaById[id] = row }
+            }
+            missing = ids.subtracting(session.mangaById.keys)
+        }
+        if !missing.isEmpty, !session.mangaComplete {
+            for row in try await select(table: NyoraSyncSchema.manga, since: nil) {
+                if let id = row["id"] as? String { session.mangaById[id] = row }
+            }
+            session.mangaComplete = true
+        }
+        return session.mangaById
+    }
+
+    /// Parent-shaped rows for every local manga, keyed by canonical id, so `mangaLocation` can
+    /// resolve a child row whose remote parent was not in this page.
+    private nonisolated static func localMangaRows(context: NSManagedObjectContext) -> [String: [String: Any]] {
+        var rows: [String: [String: Any]] = [:]
+        for manga in CoreDataManager.shared.getManga(context: context) {
+            guard let sourceID = try? NyoraSyncIdentity.sourceID(manga.sourceId) else { continue }
+            let id = mangaId(sourceId: manga.sourceId, mangaKey: manga.id)
+            guard !id.isEmpty else { continue }
+            rows[id] = [
+                "id": id,
+                "source_id": sourceID,
+                "url": manga.id,
+                "title": manga.title,
+                "cover_url": manga.cover ?? ""
+            ]
+        }
+        return rows
     }
 
     // MARK: - Library push / pull
@@ -672,29 +762,34 @@ final class NyoraSyncClient: ObservableObject {
 
         let a = try await upsert(table: "nyora_manga", rows: mangaRows)
         let b = try await upsert(table: "nyora_favourite", rows: favRows)
+        cursor.record(table: NyoraSyncSchema.favourite, rows: favRows)
         return max(a, b)
     }
 
+    /// Pulls `nyora_favourite` rows newer than this device's applied version and adds the
+    /// missing library entries. Tombstones are not applied (iOS keeps no library tombstone).
     @discardableResult
-    func pullLibrary() async throws -> Int {
-        // Pull manga details first so we can reconstruct entries.
-        let mangaRows = try await select(table: "nyora_manga", since: nil)
-        var mangaById: [String: [String: Any]] = [:]
-        for row in mangaRows {
-            if let id = row["id"] as? String { mangaById[id] = row }
-        }
-        let favRows = try await select(table: "nyora_favourite", since: nil)
+    private func pullLibrary(_ session: PullSession) async throws -> Int {
+        let favRows = cursor.newerRows(
+            table: NyoraSyncSchema.favourite,
+            rows: try await pull(NyoraSyncSchema.favourite, session)
+        )
+        guard !favRows.isEmpty else { return 0 }
+        let mangaById = try await parents(
+            for: Set(favRows.compactMap { $0["manga_id"] as? String }),
+            session
+        )
         let installedSources = installedSourceIDs()
 
-        var added = 0
-        await CoreDataManager.shared.container.performBackgroundTask { context in
+        let (added, decided): (Int, [[String: Any]]) = await CoreDataManager.shared.container.performBackgroundTask { context in
+            var added = 0
+            var decided: [[String: Any]] = []
             for fav in favRows {
-                guard
-                    let mid = fav["manga_id"] as? String,
-                    (fav["deleted_at"] as? String) == nil
-                else { continue }
+                guard let mid = fav["manga_id"] as? String else { continue }
                 let row = mangaById[mid]
                 guard let location = Self.mangaLocation(id: mid, row: row, installedSources: installedSources) else { continue }
+                decided.append(fav)
+                guard (fav["deleted_at"] as? String) == nil else { continue }
                 let sourceId = location.sourceID
                 let key = location.contentKey
                 if CoreDataManager.shared.hasLibraryManga(sourceId: sourceId, mangaId: key, context: context) {
@@ -710,9 +805,15 @@ final class NyoraSyncClient: ObservableObject {
                 CoreDataManager.shared.addToLibrary(manga: manga, chapters: [], context: context)
                 added += 1
             }
-            try? context.save()
+            do {
+                try context.save()
+            } catch {
+                context.rollback()
+                return (0, [])
+            }
+            return (added, decided)
         }
-        UserDefaults.standard.set(Self.iso.string(from: Date()), forKey: Keys.lastPull)
+        cursor.record(table: NyoraSyncSchema.favourite, rows: decided)
         return added
     }
 
@@ -799,7 +900,9 @@ final class NyoraSyncClient: ObservableObject {
             rows.append(row)
         }
 
-        return try await upsert(table: "nyora_tracking", rows: rows)
+        let count = try await upsert(table: "nyora_tracking", rows: rows)
+        cursor.record(table: NyoraSyncSchema.tracking, rows: rows)
+        return count
     }
 
     /// Pulls `nyora_tracking` rows and reconstructs the local tracker links
@@ -807,12 +910,16 @@ final class NyoraSyncClient: ObservableObject {
     /// and honors soft-delete tombstones by removing the local link. The live state
     /// itself lives on the tracker service and is refreshed separately.
     @discardableResult
-    func pullTracking() async throws -> Int {
-        let rows = try await select(table: "nyora_tracking", since: nil)
+    private func pullTracking(_ session: PullSession) async throws -> Int {
+        let rows = cursor.newerRows(
+            table: NyoraSyncSchema.tracking,
+            rows: try await pull(NyoraSyncSchema.tracking, session)
+        )
         guard !rows.isEmpty else { return 0 }
 
-        var changed = 0
-        await CoreDataManager.shared.container.performBackgroundTask { context in
+        let (changed, decided): (Int, [[String: Any]]) = await CoreDataManager.shared.container.performBackgroundTask { context in
+            var changed = 0
+            var decided: [[String: Any]] = []
             let mangaLocations = Dictionary(uniqueKeysWithValues: CoreDataManager.shared.getManga(context: context).compactMap { manga -> (String, (String, String))? in
                 guard let id = try? NyoraSyncIdentity.mangaID(sourceID: manga.sourceId, contentKey: manga.id) else { return nil }
                 return (id, (manga.sourceId, manga.id))
@@ -826,6 +933,7 @@ final class NyoraSyncClient: ObservableObject {
                     location.0 == sourceId
                 else { continue }
                 let mangaId = location.1
+                decided.append(row)
 
                 let deleted = (row["deleted_at"] as? String).map { !$0.isEmpty } ?? false
                 let exists = CoreDataManager.shared.hasTrack(
@@ -865,8 +973,15 @@ final class NyoraSyncClient: ObservableObject {
                 )
                 changed += 1
             }
-            try? context.save()
+            do {
+                try context.save()
+            } catch {
+                context.rollback()
+                return (0, [])
+            }
+            return (changed, decided)
         }
+        cursor.record(table: NyoraSyncSchema.tracking, rows: decided)
 
         if changed > 0 {
             NotificationCenter.default.post(name: .updateTrackers, object: nil)
@@ -938,14 +1053,18 @@ final class NyoraSyncClient: ObservableObject {
     /// Pulls `nyora_history` rows into local `HistoryObject`s, honoring soft-delete
     /// tombstones. The source is taken from the `source_id` column, falling back to the
     /// prefix of the composite `manga_id`.
+    ///
+    /// Last-write-wins against the local `dateRead`: a remote row (or tombstone) that is not
+    /// strictly newer than the local read never overwrites or deletes it.
     @discardableResult
-    func pullHistory() async throws -> Int {
-        let selectedRows = try await select(table: "nyora_history", since: nil)
+    private func pullHistory(_ session: PullSession) async throws -> Int {
+        let selectedRows = try await pull(NyoraSyncSchema.history, session)
         guard !selectedRows.isEmpty else { return 0 }
-        // Pull manga metadata too, so synced history shows title/cover without re-fetching the source.
-        let mangaRows = try await select(table: "nyora_manga", since: nil)
-        var mangaById: [String: [String: Any]] = [:]
-        for row in mangaRows where row["id"] is String { mangaById[row["id"] as! String] = row }
+        // Parent manga metadata, so synced history shows title/cover without re-fetching the source.
+        let mangaById = try await parents(
+            for: Set(selectedRows.compactMap { $0["manga_id"] as? String }),
+            session
+        )
         let installedSources = installedSourceIDs()
         let localChapterKeys = await CoreDataManager.shared.container.performBackgroundTask { context in
             var result: [String: String] = [:]
@@ -989,6 +1108,9 @@ final class NyoraSyncClient: ObservableObject {
                     chapterId: chapterId,
                     context: context
                 )
+                if let existing, !NyoraSyncLWW.remoteWins(row, localUpdatedAt: existing.dateRead) {
+                    continue
+                }
 
                 if deleted {
                     if let existing {
@@ -1022,7 +1144,7 @@ final class NyoraSyncClient: ObservableObject {
                 if let scroll = row["scroll"] as? Double {
                     obj.scrollPosition = NSNumber(value: scroll)
                 }
-                if let updated = row["updated_at"] as? String, let d = Self.iso.date(from: updated) {
+                if let d = NyoraSyncTimestamp.parse(row["updated_at"] as? String) {
                     obj.dateRead = d
                 }
                 changed += 1
@@ -1069,19 +1191,25 @@ final class NyoraSyncClient: ObservableObject {
                 return []
             }
         }
-        return try await upsert(table: "nyora_category", rows: rows)
+        let count = try await upsert(table: "nyora_category", rows: rows)
+        cursor.record(table: NyoraSyncSchema.category, rows: rows)
+        return count
     }
 
     /// Pulls UUID-keyed categories. Legacy title-keyed rows remain readable but are
     /// immediately assigned a local portable UUID rather than propagated as canonical rows.
+    /// Rows are reconciled first, then only winners newer than the applied version are applied.
     @discardableResult
-    func pullCategories() async throws -> Int {
-        let selectedRows = try await select(table: "nyora_category", since: nil)
-        let rows = NyoraSyncRowReconciler.newestCategoryRows(selectedRows)
+    private func pullCategories(_ session: PullSession) async throws -> Int {
+        let selectedRows = try await pull(NyoraSyncSchema.category, session)
+        let rows = cursor.newerRows(
+            table: NyoraSyncSchema.category,
+            rows: NyoraSyncRowReconciler.newestCategoryRows(selectedRows)
+        )
         guard !rows.isEmpty else { return 0 }
 
-        var changed = 0
-        await CoreDataManager.shared.container.performBackgroundTask { context in
+        let changed: Int = await CoreDataManager.shared.container.performBackgroundTask { context in
+            var changed = 0
             for row in rows {
                 let rawID = (row["id"] as? String) ?? ""
                 let canonicalID = try? NyoraSyncPortableIdentity.categoryID(rawID)
@@ -1122,8 +1250,16 @@ final class NyoraSyncClient: ObservableObject {
                 }
                 changed += 1
             }
-            try? context.save()
+            do {
+                try context.save()
+            } catch {
+                context.rollback()
+                return -1
+            }
+            return changed
         }
+        guard changed >= 0 else { return 0 }
+        cursor.record(table: NyoraSyncSchema.category, rows: rows)
         if changed > 0 {
             NotificationCenter.default.post(name: .updateCategories, object: nil)
         }
@@ -1155,25 +1291,27 @@ final class NyoraSyncClient: ObservableObject {
             }
             return rows
         }
-        return try await upsert(table: "nyora_manga_category", rows: rows)
+        let count = try await upsert(table: "nyora_manga_category", rows: rows)
+        cursor.record(table: NyoraSyncSchema.mangaCategory, rows: rows)
+        return count
     }
 
     /// Pulls `nyora_manga_category` rows, adding/removing category links on library manga.
     /// Assignments to manga not yet in the library are skipped (the library pull, which
     /// runs first, materializes those entries).
     @discardableResult
-    func pullMangaCategories() async throws -> Int {
-        let rows = try await select(table: "nyora_manga_category", since: nil)
+    private func pullMangaCategories(_ session: PullSession) async throws -> Int {
+        let rows = cursor.newerRows(
+            table: NyoraSyncSchema.mangaCategory,
+            rows: try await pull(NyoraSyncSchema.mangaCategory, session)
+        )
         guard !rows.isEmpty else { return 0 }
 
-        let mangaRows = try await select(table: "nyora_manga", since: nil)
-        let mangaById = Dictionary(uniqueKeysWithValues: mangaRows.compactMap { row -> (String, [String: Any])? in
-            guard let id = row["id"] as? String else { return nil }
-            return (id, row)
-        })
+        let mangaById = try await parents(for: Set(rows.compactMap { $0["manga_id"] as? String }), session)
         let installedSources = installedSourceIDs()
-        var changed = 0
-        await CoreDataManager.shared.container.performBackgroundTask { context in
+        let (changed, decided): (Int, [[String: Any]]) = await CoreDataManager.shared.container.performBackgroundTask { context in
+            var changed = 0
+            var decided: [[String: Any]] = []
             for row in rows {
                 guard
                     let mid = row["manga_id"] as? String, !mid.isEmpty,
@@ -1202,6 +1340,7 @@ final class NyoraSyncClient: ObservableObject {
                 let existingCategory = (try? context.fetch(categoryRequest))?.first
                 let deleted = (row["deleted_at"] as? String).map { !$0.isEmpty } ?? false
                 if deleted {
+                    decided.append(row)
                     if let cat = existingCategory {
                         libraryObject.removeFromCategories(cat)
                         changed += 1
@@ -1211,10 +1350,18 @@ final class NyoraSyncClient: ObservableObject {
 
                 guard let cat = existingCategory else { continue }
                 libraryObject.addToCategories(cat)
+                decided.append(row)
                 changed += 1
             }
-            try? context.save()
+            do {
+                try context.save()
+            } catch {
+                context.rollback()
+                return (0, [])
+            }
+            return (changed, decided)
         }
+        cursor.record(table: NyoraSyncSchema.mangaCategory, rows: decided)
         return changed
     }
 
@@ -1235,13 +1382,18 @@ final class NyoraSyncClient: ObservableObject {
                 "updated_at": now
             ]
         }
-        return try await upsert(table: "nyora_source_prefs", rows: rows)
+        let count = try await upsert(table: "nyora_source_prefs", rows: rows)
+        cursor.record(table: NyoraSyncSchema.sourcePrefs, rows: rows)
+        return count
     }
 
     /// Pulls `nyora_source_prefs`, merging remote pin state into the local browse pin list.
     @discardableResult
-    func pullSourcePrefs() async throws -> Int {
-        let rows = try await select(table: "nyora_source_prefs", since: nil)
+    private func pullSourcePrefs(_ session: PullSession) async throws -> Int {
+        let rows = cursor.newerRows(
+            table: NyoraSyncSchema.sourcePrefs,
+            rows: try await pull(NyoraSyncSchema.sourcePrefs, session)
+        )
         guard !rows.isEmpty else { return 0 }
 
         var pinned = Set(UserDefaults.standard.stringArray(forKey: "Browse.pinnedList") ?? [])
@@ -1262,6 +1414,7 @@ final class NyoraSyncClient: ObservableObject {
             UserDefaults.standard.set(Array(pinned), forKey: "Browse.pinnedList")
             NotificationCenter.default.post(name: .updateSourceList, object: nil)
         }
+        cursor.record(table: NyoraSyncSchema.sourcePrefs, rows: rows)
         return changed
     }
 
@@ -1305,22 +1458,24 @@ final class NyoraSyncClient: ObservableObject {
                 "updated_at": now
             ])
         }
-        return try await upsert(table: "nyora_manga_prefs", rows: rows)
+        let count = try await upsert(table: "nyora_manga_prefs", rows: rows)
+        cursor.record(table: NyoraSyncSchema.mangaPrefs, rows: rows)
+        return count
     }
 
     /// Pulls `nyora_manga_prefs`, applying the per-manga reading-mode override locally.
     @discardableResult
-    func pullMangaPrefs() async throws -> Int {
-        let rows = try await select(table: "nyora_manga_prefs", since: nil)
+    private func pullMangaPrefs(_ session: PullSession) async throws -> Int {
+        let rows = cursor.newerRows(
+            table: NyoraSyncSchema.mangaPrefs,
+            rows: try await pull(NyoraSyncSchema.mangaPrefs, session)
+        )
         guard !rows.isEmpty else { return 0 }
 
-        let mangaRows = try await select(table: "nyora_manga", since: nil)
-        let mangaById = Dictionary(uniqueKeysWithValues: mangaRows.compactMap { row -> (String, [String: Any])? in
-            guard let id = row["id"] as? String else { return nil }
-            return (id, row)
-        })
+        let mangaById = try await parents(for: Set(rows.compactMap { $0["manga_id"] as? String }), session)
         let installedSources = installedSourceIDs()
         var changed = 0
+        var decided: [[String: Any]] = []
         for row in rows {
             guard
                 let mid = row["manga_id"] as? String, !mid.isEmpty,
@@ -1330,8 +1485,10 @@ final class NyoraSyncClient: ObservableObject {
             let sourceId = location.sourceID
             let key = location.contentKey
             UserDefaults.standard.set(mode, forKey: Self.readingModeKey(sourceId: sourceId, mangaKey: key))
+            decided.append(row)
             changed += 1
         }
+        cursor.record(table: NyoraSyncSchema.mangaPrefs, rows: decided)
         return changed
     }
 
@@ -1399,18 +1556,20 @@ final class NyoraSyncClient: ObservableObject {
         let mangaRows = mangaRowsByID.keys.sorted().compactMap { mangaRowsByID[$0] }
         let a = try await upsert(table: "nyora_manga", rows: mangaRows)
         let b = try await upsert(table: "nyora_bookmark", rows: bookmarkRows)
+        cursor.record(table: NyoraSyncSchema.bookmark, rows: bookmarkRows)
         return max(a, b)
     }
 
     /// Pulls `nyora_bookmark` into the local store, resolving the source and title/cover, honoring
     /// soft-delete tombstones.
     @discardableResult
-    func pullBookmarks() async throws -> Int {
-        let selectedRows = try await select(table: "nyora_bookmark", since: nil)
+    private func pullBookmarks(_ session: PullSession) async throws -> Int {
+        let selectedRows = try await pull(NyoraSyncSchema.bookmark, session)
         guard !selectedRows.isEmpty else { return 0 }
-        let mangaRows = try await select(table: "nyora_manga", since: nil)
-        var mangaById: [String: [String: Any]] = [:]
-        for row in mangaRows where row["id"] is String { mangaById[row["id"] as! String] = row }
+        let mangaById = try await parents(
+            for: Set(selectedRows.compactMap { $0["manga_id"] as? String }),
+            session
+        )
         let installedSources = installedSourceIDs()
         let chapterKeys = await CoreDataManager.shared.container.performBackgroundTask { context in
             var result: [String: String] = [:]
@@ -1426,9 +1585,14 @@ final class NyoraSyncClient: ObservableObject {
             }
             return result
         }
-        let rows = NyoraSyncRowReconciler.newestChapterRows(selectedRows, pageScoped: true)
+        let rows = cursor.newerRows(
+            table: NyoraSyncSchema.bookmark,
+            rows: NyoraSyncRowReconciler.newestChapterRows(selectedRows, pageScoped: true)
+        )
+        guard !rows.isEmpty else { return 0 }
 
         var merged: [NyoraBookmark] = []
+        var decided: [[String: Any]] = []
         var deletedIds = Set<String>()
         var bookmarkBindings: [String: String] = [:]
         var graphReferences: [NyoraSyncGraphMaterializer.Reference] = []
@@ -1456,6 +1620,7 @@ final class NyoraSyncClient: ObservableObject {
                 portableID = NyoraBookmarkIdentity.stableIdentifier(localId)
             }
             bookmarkBindings[portableID] = localId
+            decided.append(row)
 
             if (row["deleted_at"] as? String).map({ !$0.isEmpty }) ?? false {
                 deletedIds.insert(localId)
@@ -1495,7 +1660,91 @@ final class NyoraSyncClient: ObservableObject {
         guard persistedBindings else { return 0 }
         NyoraBookmarkStore.shared.mergeIn(merged)
         NyoraBookmarkStore.shared.removeIDs(deletedIds)
+        cursor.record(table: NyoraSyncSchema.bookmark, rows: decided)
         return merged.count
+    }
+
+    // MARK: - Library updates push / pull
+
+    /// Local update state for every library manga with a canonical identity, keyed by manga id.
+    /// See `NyoraUpdateLocalState` for how each `nyora_update` column maps to Core Data.
+    private nonisolated static func localUpdateStates(
+        context: NSManagedObjectContext
+    ) -> [String: (state: NyoraUpdateLocalState, sourceKey: String, mangaKey: String)] {
+        var unviewed: [String: Int] = [:]
+        var newest: [String: Date] = [:]
+        for update in CoreDataManager.shared.getUpdates(context: context) {
+            let key = "\(update.sourceId ?? "")\u{1}\(update.mangaId ?? "")"
+            if !update.viewed { unviewed[key, default: 0] += 1 }
+            if let date = update.date { newest[key] = max(newest[key] ?? date, date) }
+        }
+        var states: [String: (state: NyoraUpdateLocalState, sourceKey: String, mangaKey: String)] = [:]
+        for entry in CoreDataManager.shared.getLibraryManga(context: context) {
+            guard let manga = entry.manga,
+                  let sourceID = try? NyoraSyncIdentity.sourceID(manga.sourceId) else { continue }
+            let mangaID = mangaId(sourceId: manga.sourceId, mangaKey: manga.id)
+            guard !mangaID.isEmpty else { continue }
+            // Sorted by sourceOrder: the first is the chapter the source lists first (its newest).
+            let chapters = CoreDataManager.shared.getChapters(
+                sourceId: manga.sourceId,
+                mangaId: manga.id,
+                context: context
+            )
+            let key = "\(manga.sourceId)\u{1}\(manga.id)"
+            states[mangaID] = (
+                NyoraUpdateLocalState(
+                    mangaID: mangaID,
+                    sourceID: sourceID,
+                    chapterCount: chapters.count,
+                    unviewedCount: unviewed[key] ?? 0,
+                    latestChapterTitle: chapters.first?.title,
+                    lastUpdated: entry.lastUpdated,
+                    newestUpdateAt: newest[key]
+                ),
+                manga.sourceId,
+                manga.id
+            )
+        }
+        return states
+    }
+
+    /// Pushes each refreshed library manga's update state to `nyora_update`. The row's
+    /// `updated_at` is the local state's own clock, not "now", so the server's LWW keeps whichever
+    /// device last saw new chapters.
+    @discardableResult
+    func pushUpdates() async throws -> Int {
+        let rows: [[String: Any]] = await CoreDataManager.shared.container.performBackgroundTask { context in
+            let states = Self.localUpdateStates(context: context)
+            return states.keys.sorted().compactMap { id in states[id].flatMap { NyoraUpdateSync.row($0.state) } }
+        }
+        return try await upsert(table: NyoraSyncSchema.update, rows: rows)
+    }
+
+    /// Pulls `nyora_update` rows and applies the one column iOS can represent: a newer remote row
+    /// with no new chapters means they were seen on another device, so the local ones are marked
+    /// viewed. Counts and titles are not materialised (see `NyoraUpdateSync.action`).
+    @discardableResult
+    private func pullUpdates(_ session: PullSession) async throws -> Int {
+        let rows = try await pull(NyoraSyncSchema.update, session)
+        guard !rows.isEmpty else { return 0 }
+        let viewed: [MangaUpdateItem] = await CoreDataManager.shared.container.performBackgroundTask { context in
+            let states = Self.localUpdateStates(context: context)
+            var viewed: [MangaUpdateItem] = []
+            for row in NyoraSyncRowReconciler.newestRows(rows, logicalKey: { $0["manga_id"] as? String }) {
+                guard let id = row["manga_id"] as? String, let local = states[id],
+                      NyoraUpdateSync.action(remote: row, local: local.state) == .markViewed else { continue }
+                viewed += CoreDataManager.shared.setMangaUpdatesViewed(
+                    sourceId: local.sourceKey,
+                    mangaId: local.mangaKey,
+                    context: context
+                ).map { $0.toItem() }
+            }
+            return viewed
+        }
+        if !viewed.isEmpty {
+            NotificationCenter.default.post(name: NSNotification.Name("mangaUpdatesViewed"), object: viewed)
+        }
+        return viewed.count
     }
 
     /// Runs a full push/pull cycle, coalescing overlapping callers onto a single in-flight
@@ -1518,14 +1767,31 @@ final class NyoraSyncClient: ObservableObject {
         var pulled = 0
         var pushed = 0
 
-        pulled += try await pullLibrary()
-        pulled += try await pullCategories()
-        pulled += try await pullMangaCategories()
-        pulled += try await pullHistory()
-        pulled += try await pullBookmarks()
-        pulled += try await pullSourcePrefs()
-        pulled += try await pullMangaPrefs()
-        pulled += try await pullTracking()
+        // Incremental pull: rows changed since the stored watermark (minus the overlap), or
+        // everything on first sync / account change / corrupt watermark / new sources / daily.
+        let account = NyoraSyncCursor.accountKey(email: email)
+        let sources = installedSourceIDs()
+        let pullStartedAt = Date()
+        let session = PullSession(since: cursor.since(account: account, serverNow: serverNow, sources: sources))
+
+        pulled += try await pullLibrary(session)
+        pulled += try await pullCategories(session)
+        pulled += try await pullMangaCategories(session)
+        pulled += try await pullHistory(session)
+        pulled += try await pullBookmarks(session)
+        pulled += try await pullSourcePrefs(session)
+        pulled += try await pullMangaPrefs(session)
+        pulled += try await pullTracking(session)
+        pulled += try await pullUpdates(session)
+
+        // Only a pull that fully succeeded advances the watermark. It is the instant the pull
+        // began, on the server clock (offset measured from the responses just received).
+        cursor.commit(
+            account: account,
+            pullStartedAt: pullStartedAt.addingTimeInterval(serverClockOffset),
+            wasFullPull: session.since == nil,
+            sources: sources
+        )
 
         pushed += try await pushLibrary()
         pushed += try await pushCategories()
@@ -1535,6 +1801,7 @@ final class NyoraSyncClient: ObservableObject {
         pushed += try await pushSourcePrefs()
         pushed += try await pushMangaPrefs()
         pushed += try await pushTracking()
+        pushed += try await pushUpdates()
 
         return (pushed, pulled)
     }
