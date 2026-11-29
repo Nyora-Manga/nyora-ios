@@ -8,7 +8,7 @@
 import Foundation
 
 actor MangaBakaApi {
-    let baseApiUrl = URL(string: "https://api.mangabaka.dev")!
+    let baseApiUrl = URL(string: "https://api.mangabaka.org")!
 
     // Nyora MangaBaka OAuth client — register your app (PKCE) at mangabaka.org
     // with redirect nyora://mangabaka-auth, then set the client id.

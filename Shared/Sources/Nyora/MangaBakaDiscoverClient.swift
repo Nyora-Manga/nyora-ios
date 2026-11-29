@@ -5,7 +5,7 @@
 //  NX-002 — MangaBaka feed for Discover.
 //
 //  A tiny, auth-free client for the MangaBaka series database
-//  (https://api.mangabaka.dev). It powers the Nyora Discover surface with a rich
+//  (https://api.mangabaka.org). It powers the Nyora Discover surface with a rich
 //  multi-rail feed — Trending, Top Rated, Popular Manhwa and several genre rails.
 //  MangaBaka's public API is search-first (there is NO trending/sort endpoint —
 //  `sort=` is rejected), so each rail is a broad/filtered `series/search` that we
@@ -35,7 +35,7 @@ actor MangaBakaDiscoverClient {
     /// than an installed reader source.
     static let sourceKey = "mangabaka-discover"
 
-    private let searchEndpoint = URL(string: "https://api.mangabaka.dev/v1/series/search")!
+    private let searchEndpoint = URL(string: "https://api.mangabaka.org/v1/series/search")!
 
     /// A broad query token — MangaBaka search requires `q`, so this matches the
     /// bulk of the catalogue; we then rank the results ourselves.
@@ -128,7 +128,7 @@ actor MangaBakaDiscoverClient {
 
     /// One MangaBaka search → a quality-filtered, client-side-ranked rail.
     private static func fetchRail(_ spec: RailSpec) async throws -> [AidokuRunner.Manga] {
-        var components = URLComponents(string: "https://api.mangabaka.dev/v1/series/search")!
+        var components = URLComponents(string: "https://api.mangabaka.org/v1/series/search")!
         var items = [
             URLQueryItem(name: "q", value: broadQuery),
             URLQueryItem(name: "type", value: spec.type),
