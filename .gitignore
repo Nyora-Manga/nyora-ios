@@ -31,3 +31,6 @@ DerivedData/
 # Python
 __pycache__/
 *.pyc
+
+# Build-time OAuth secrets (written by CI from Actions secrets)
+Shared/Secrets.xcconfig

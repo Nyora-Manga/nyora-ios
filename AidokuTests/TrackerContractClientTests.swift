@@ -184,6 +184,37 @@ struct TrackerContractClientTests {
         UserDefaults.standard.removeObject(forKey: "Tracker.myanimelist.oauth")
     }
 
+    @Test("A configured AniList client secret is sent on the code exchange")
+    func aniListCodeExchangeSendsConfiguredSecret() async {
+        TrackerStubProtocol.reset([#"{"token_type":"Bearer","access_token":"a","refresh_token":"r","expires_in":1}"#])
+        let client = OAuthClient(
+            id: "anilist-fixture",
+            clientId: "46413",
+            clientSecret: "fixture-secret",
+            authorizeUrl: NyoraTrackerContract.AniList.oauthAuthorizeURL,
+            tokenUrl: NyoraTrackerContract.AniList.oauthTokenURL,
+            challengeMethod: .none
+        )
+        _ = await client.getAccessToken(authCode: "code", redirectUri: "nyora://anilist-auth")
+        let call = TrackerStubProtocol.calls.last
+        #expect(call?.url.absoluteString == NyoraTrackerContract.AniList.oauthTokenURL)
+        let body = call.map(form) ?? [:]
+        #expect(body["client_secret"] == "fixture-secret")
+        #expect(body["grant_type"] == "authorization_code")
+    }
+
+    @Test("Without a configured secret AniList sign-in is unavailable and makes no request")
+    func aniListUnconfiguredIsUnavailable() async {
+        let tracker = AniListTracker()
+        #expect(tracker.isAvailable == (AniListApi.configuredClientSecret != nil))
+        guard !tracker.isAvailable else { return } // a build given the secret covers the other path
+        TrackerStubProtocol.reset([])
+        #expect(await tracker.getAuthenticationUrl() == nil)
+        await tracker.handleAuthenticationCallback(url: URL(string: "nyora://anilist-auth?code=fixture")!)
+        #expect(TrackerStubProtocol.calls.isEmpty)
+        #expect(await tracker.api.oauth.clientSecret == nil)
+    }
+
     @Test("MAL search caps the query at the contract limit")
     func malSearch() async {
         defer { signOutMal() }

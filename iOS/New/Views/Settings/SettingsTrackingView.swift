@@ -61,6 +61,7 @@ struct SettingsTrackingView: View {
                 ForEach(trackers.indices, id: \.self) { index in
                     let tracker = trackers[index]
                     let needsRelogin = trackersNeedingRelogin.contains(tracker.id)
+                    let unavailable = !tracker.isAvailable && (!tracker.isLoggedIn || needsRelogin)
                     Button {
                         if tracker.isLoggedIn && !needsRelogin {
                             logoutTrackerName = tracker.name
@@ -91,6 +92,9 @@ struct SettingsTrackingView: View {
                             if loadingTrackerId == tracker.id {
                                 ProgressView()
                                     .progressViewStyle(.circular)
+                            } else if unavailable {
+                                Text(NSLocalizedString("UNAVAILABLE"))
+                                    .foregroundStyle(.secondary)
                             } else if needsRelogin {
                                 Image(systemName: "exclamationmark.triangle.fill")
                                     .foregroundStyle(.yellow)
@@ -100,8 +104,9 @@ struct SettingsTrackingView: View {
                             }
                         }
                     }
+                    .disabled(unavailable)
                     .contextMenu {
-                        if tracker.isLoggedIn {
+                        if tracker.isLoggedIn && tracker.isAvailable {
                             Button {
                                 Task {
                                     await login(to: tracker)

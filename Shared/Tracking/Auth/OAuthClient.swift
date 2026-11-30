@@ -12,6 +12,18 @@ import CryptoKit
 import UIKit
 #endif
 
+/// OAuth client secrets supplied at build time rather than committed. A build setting
+/// (written into a gitignored xcconfig by CI from an Actions secret) is expanded into an
+/// Info.plist key; an unset setting leaves the key empty, which reads as "not configured".
+enum TrackerBuildSecrets {
+    static func value(forInfoKey key: String, in info: [String: Any]? = Bundle.main.infoDictionary) -> String? {
+        guard let raw = info?[key] as? String else { return nil }
+        let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty, !value.hasPrefix("$(") else { return nil }
+        return value
+    }
+}
+
 actor OAuthClient {
     let id: String
     let clientId: String

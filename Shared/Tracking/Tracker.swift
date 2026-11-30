@@ -104,6 +104,10 @@ protocol Tracker: AnyObject, Sendable {
 
     /// Log out from the tracker.
     func logout() async throws
+
+    /// Whether this build can sign in to the tracker. False when sign-in needs
+    /// configuration (such as an OAuth client secret) that the build was not given.
+    var isAvailable: Bool { get }
 }
 
 // Default values for optional properties
@@ -115,4 +119,6 @@ extension Tracker {
     func canRegister(sourceKey: String, mangaKey: String) -> Bool {
         isLoggedIn
     }
+
+    var isAvailable: Bool { true }
 }

@@ -39,12 +39,33 @@ jobs:
       - name: Get commit SHA
         id: commitinfo
         run: echo "sha_short=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+      # Tracker OAuth secrets are not in source. Shared/Aidoku.xcconfig optionally includes
+      # the gitignored Shared/Secrets.xcconfig, which expands into the app's Info.plist.
+      - name: Write build secrets
+        env:
+          NYORA_ANILIST_CLIENT_SECRET: ${{ secrets.NYORA_ANILIST_CLIENT_SECRET }}
+        run: |
+          if [ -n "$NYORA_ANILIST_CLIENT_SECRET" ]; then
+            printf 'NYORA_ANILIST_CLIENT_SECRET = %s\n' "$NYORA_ANILIST_CLIENT_SECRET" > Shared/Secrets.xcconfig
+          else
+            echo "::warning::the NYORA_ANILIST_CLIENT_SECRET Actions secret is not set; AniList sign-in will be unavailable in this build"
+          fi
       - name: Build
         run: |
           xcodebuild -project Nyora.xcodeproj -scheme "Nyora (iOS)" \
             -configuration Release archive -archivePath build/Nyora.xcarchive \
             -skipPackagePluginValidation \
             CODE_SIGN_IDENTITY= CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO
+      - name: Check build secrets reached the app
+        env:
+          NYORA_ANILIST_CLIENT_SECRET: ${{ secrets.NYORA_ANILIST_CLIENT_SECRET }}
+        run: |
+          plist=build/Nyora.xcarchive/Products/Applications/Nyora.app/Info.plist
+          value=$(/usr/libexec/PlistBuddy -c 'Print :NyoraAniListClientSecret' "$plist" 2>/dev/null || true)
+          if [ -n "$NYORA_ANILIST_CLIENT_SECRET" ] && [ "$value" != "$NYORA_ANILIST_CLIENT_SECRET" ]; then
+            echo "::error::the AniList client secret did not reach the app's Info.plist"
+            exit 1
+          fi
       - name: Package ipa
         run: |
           mkdir Payload

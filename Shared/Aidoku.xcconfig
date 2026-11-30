@@ -18,3 +18,11 @@ UBIQUITY_KVSTORE_ID         = $(TeamIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER
 // Store build
 // Dev / sideload build (leave flag 'CANONICAL_BUILD' undefined)
 OTHER_SWIFT_FLAGS = $(inherited) -DCANONICAL_BUILD
+
+// ----- Tracker OAuth secrets -----
+// Not committed. CI writes Shared/Secrets.xcconfig (gitignored) from the
+// NYORA_ANILIST_CLIENT_SECRET Actions secret; for a local build, create that file with
+//   NYORA_ANILIST_CLIENT_SECRET = <value>
+// Without it the app builds, and AniList sign-in shows as unavailable.
+NYORA_ANILIST_CLIENT_SECRET =
+#include? "Secrets.xcconfig"

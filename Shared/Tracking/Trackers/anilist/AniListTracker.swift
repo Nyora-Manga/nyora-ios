@@ -19,6 +19,10 @@ final class AniListTracker: OAuthTracker {
     let callbackHost = "anilist-auth"
     var oauthClient: OAuthClient { api.oauth }
 
+    /// AniList's code exchange needs the client secret; a build without it cannot sign in.
+    /// An existing token keeps working, since API calls only use the access token.
+    var isAvailable: Bool { api.oauth.clientSecret != nil }
+
     func getTrackerInfo() async -> TrackerInfo {
         let scoreType: TrackScoreType
         let scoreOptions: [(String, Int)]
@@ -193,7 +197,8 @@ final class AniListTracker: OAuthTracker {
     }
 
     func getAuthenticationUrl() async -> URL? {
-        await api.oauth.getAuthenticationUrl(
+        guard isAvailable else { return nil }
+        return await api.oauth.getAuthenticationUrl(
             responseType: "code",
             redirectUri: "nyora://\(callbackHost)"
         )
@@ -202,7 +207,7 @@ final class AniListTracker: OAuthTracker {
     func handleAuthenticationCallback(url: URL) async {
         // AniList uses the authorization-code grant: the redirect carries a
         // `?code=` which we exchange (with the client secret) for the token.
-        guard let authCode = url.queryParameters?["code"] else { return }
+        guard isAvailable, let authCode = url.queryParameters?["code"] else { return }
         guard let oauth = await api.oauth.getAccessToken(
             authCode: authCode,
             redirectUri: "nyora://\(callbackHost)"

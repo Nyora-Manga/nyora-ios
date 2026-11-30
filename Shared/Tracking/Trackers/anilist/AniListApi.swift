@@ -18,10 +18,16 @@ actor AniListApi {
     // confidential — it issues a secret and rejects the implicit grant with
     // "unsupported_grant_type" — so this uses the authorization-code grant with
     // the client secret (challengeMethod .none: AniList doesn't use PKCE).
+    // The secret is not in source: it is a build setting (see Shared/Aidoku.xcconfig)
+    // that reaches the app through the Info.plist key below. Without it AniList
+    // sign-in is unavailable (AniListTracker.isAvailable).
+    static let clientSecretInfoKey = "NyoraAniListClientSecret"
+    static let configuredClientSecret = TrackerBuildSecrets.value(forInfoKey: clientSecretInfoKey)
+
     nonisolated let oauth = OAuthClient(
         id: "anilist",
         clientId: "46413",
-        clientSecret: "1g354gn5JLiP0b0CyIJLk4SHCfq5d9Zip2ufxGHj",
+        clientSecret: AniListApi.configuredClientSecret,
         authorizeUrl: NyoraTrackerContract.AniList.oauthAuthorizeURL,
         tokenUrl: NyoraTrackerContract.AniList.oauthTokenURL,
         challengeMethod: .none
