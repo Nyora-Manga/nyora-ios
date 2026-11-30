@@ -2,31 +2,25 @@
 //  NyoraLocalEngine.swift
 //  Aidoku
 //
-//  On-device data-driven engine bridge. Wraps the GraalVM native-image library
-//  containing Nyora's fixed generic engines, selected by validated source definitions.
+//  On-device data-driven engine bridge. Wraps NyoraEngine.xcframework, the Kotlin/Native build
+//  of Nyora's fixed generic engines, selected by validated source definitions.
 //
 //  The engine speaks the SAME JSON protocol as the cloud helper's REST endpoints, so
 //  NyoraHelper only swaps its transport (see NyoraHelper.get) — decoders/mappers in
 //  NyoraSource.swift are untouched.
 //
-//  Requires libnyoraengine.a + NyoraNativeBridge.h linked into the target (see
-//  native-engine/NATIVE_IOS.md). When the library is absent this whole type is compiled
-//  out via `canImport`, so the app still builds against the cloud helper.
+//  When the framework is absent this whole type is compiled out via `canImport`, so the app
+//  still builds against the cloud helper.
 //
 
 import Foundation
 import AidokuRunner   // SourceError
 
-// The C ABI comes from the NyoraEngine.xcframework (module `NyoraNativeBridge`). When linked
-// via a bridging header instead, the symbols are global and NYORA_LOCAL_ENGINE gates compilation.
-#if canImport(NyoraNativeBridge)
-import NyoraNativeBridge
-#endif
+#if canImport(NyoraEngine)
+import NyoraEngine
 
-#if canImport(NyoraNativeBridge) || NYORA_LOCAL_ENGINE
-
-/// Serial-safe façade over the native engine. One process-wide isolate; each request
-/// attaches its own isolate thread so multiple sources parse concurrently.
+/// Façade over the native engine. The Kotlin/Native runtime is thread-safe, so requests run
+/// concurrently on a background queue and multiple sources parse in parallel.
 final class NyoraLocalEngine: @unchecked Sendable {
     static let shared = NyoraLocalEngine()
 
@@ -37,7 +31,6 @@ final class NyoraLocalEngine: @unchecked Sendable {
         set { UserDefaults.standard.set(newValue, forKey: "Nyora.localEngine.enabled") }
     }
 
-    private var isolate: OpaquePointer?
     private let bootQueue = DispatchQueue(label: "xyz.nyora.engine.boot")
     private let workQueue = DispatchQueue(label: "xyz.nyora.engine.work", attributes: .concurrent)
     private var didBoot = false
@@ -46,21 +39,13 @@ final class NyoraLocalEngine: @unchecked Sendable {
 
     // MARK: Boot
 
-    /// Creates the isolate once and registers the URLSession transport. Idempotent.
-    private func ensureBooted() throws {
-        try bootQueue.sync {
+    /// Registers the URLSession transport once. Idempotent.
+    private func ensureBooted() {
+        bootQueue.sync {
             guard !didBoot else { return }
-            var isolatePtr: OpaquePointer?
-            var threadPtr: OpaquePointer?
-            guard graal_create_isolate(nil, &isolatePtr, &threadPtr) == 0, isolatePtr != nil, threadPtr != nil else {
-                throw SourceError.message("Local engine failed to start.")
-            }
-            self.isolate = isolatePtr
-            // Install the transport on the boot thread's isolate thread, then detach it.
-            nyora_register_http(threadPtr, nyoraHttpTransport)
-            graal_detach_thread(threadPtr)
-            self.didBoot = true
-            NSLog("[NyoraLocalEngine] on-device GraalVM engine booted (isolate created)")
+            NyoraNativeEngine.shared.setHttpTransport(transport: NyoraURLSessionTransport())
+            didBoot = true
+            NSLog("[NyoraLocalEngine] on-device Kotlin/Native engine ready")
         }
     }
 
@@ -69,8 +54,7 @@ final class NyoraLocalEngine: @unchecked Sendable {
     /// Runs a helper-style request in-process and returns the raw JSON, identical in shape
     /// to the cloud helper's response for `path`.
     func request(path: String, items: [URLQueryItem]) async throws -> Data {
-        try ensureBooted()
-        guard let isolate else { throw SourceError.message("Local engine not initialized.") }
+        ensureBooted()
 
         var params: [String: String] = [:]
         for item in items where item.value != nil { params[item.name] = item.value }
@@ -79,36 +63,31 @@ final class NyoraLocalEngine: @unchecked Sendable {
             encoding: .utf8
         ) ?? "{}"
 
-        return try await withCheckedThrowingContinuation { continuation in
+        return await withCheckedContinuation { continuation in
             workQueue.async {
-                var thread: OpaquePointer?
-                guard graal_attach_thread(isolate, &thread) == 0, let thread else {
-                    continuation.resume(throwing: SourceError.message("Local engine thread attach failed."))
-                    return
-                }
-                defer { graal_detach_thread(thread) }
-
-                let result: UnsafeMutablePointer<CChar>? = path.withCString { p in
-                    paramsJson.withCString { q in
-                        nyora_request(thread, UnsafeMutablePointer(mutating: p), UnsafeMutablePointer(mutating: q))
-                    }
-                }
-                guard let result else {
-                    continuation.resume(throwing: SourceError.message("Local engine returned nothing."))
-                    return
-                }
-                let data = Data(bytes: result, count: strlen(result))
-                nyora_free(thread, result)
-                continuation.resume(returning: data)
+                let result = NyoraNativeEngine.shared.request(path: path, paramsJson: paramsJson)
+                continuation.resume(returning: Data(result.utf8))
             }
         }
+    }
+}
+
+/// The engine's HTTP transport: every outbound request arrives here as JSON on an engine worker
+/// thread and is performed synchronously over URLSession, Cloudflare solver included.
+private final class NyoraURLSessionTransport: NSObject, NyoraHttpTransport {
+    func perform(requestJson: String) -> String {
+        guard let req = try? JSONDecoder().decode(EngineHTTPRequest.self, from: Data(requestJson.utf8)),
+              let url = URL(string: req.url) else {
+            return #"{"status":0,"headers":{},"bodyB64":"","finalUrl":null}"#
+        }
+        return performEngineRequest(req, url: url)
     }
 }
 
 // MARK: - URLSession transport (called from the engine's worker threads)
 
 /// Shared session for engine-originated fetches. URLSession owns cookies (HTTPCookieStorage)
-/// since the engine runs with OkHttp's CookieJar disabled.
+/// since the engine keeps no cookie jar of its own.
 private let nyoraEngineSession: URLSession = {
     let config = URLSessionConfiguration.default
     config.timeoutIntervalForRequest = 30
@@ -131,24 +110,6 @@ private struct EngineHTTPResponse: Encodable {
     let bodyB64: String
     let contentType: String?
     let finalUrl: String?
-}
-
-/// C callback the engine invokes for every outbound request. MUST be a top-level
-/// `@convention(c)` function (no captured state). Performs the request synchronously and
-/// returns a malloc'd JSON C string the engine frees.
-private func nyoraHttpTransport(
-    _ thread: OpaquePointer?,
-    _ requestJson: UnsafeMutablePointer<CChar>?
-) -> UnsafeMutablePointer<CChar>? {
-    let respJson: String
-    if let requestJson,
-       let req = try? JSONDecoder().decode(EngineHTTPRequest.self, from: Data(bytes: requestJson, count: strlen(requestJson))),
-       let url = URL(string: req.url) {
-        respJson = performEngineRequest(req, url: url)
-    } else {
-        respJson = #"{"status":0,"headers":{},"bodyB64":"","finalUrl":null}"#
-    }
-    return strdup(respJson) // malloc'd; engine frees via UnmanagedMemory.free
 }
 
 private struct RawResponse {
@@ -248,4 +209,4 @@ private func solveCloudflareBlocking(urlString: String) -> Bool {
 }
 #endif
 
-#endif // canImport(NyoraNativeBridge) || NYORA_LOCAL_ENGINE
+#endif // canImport(NyoraEngine)

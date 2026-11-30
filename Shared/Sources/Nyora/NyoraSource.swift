@@ -2,7 +2,7 @@
 //  NyoraSource.swift
 //  Aidoku
 //
-//  Per-source runner backed by the ON-DEVICE data-driven engine (NyoraLocalEngine, GraalVM).
+//  Per-source runner backed by the ON-DEVICE data-driven engine (NyoraLocalEngine, Kotlin/Native).
 //  There is no cloud parser server — each catalogue source (data:mangadex, …) becomes its
 //  own Aidoku source whose Popular/Latest/search/details/pages run locally in-process via
 //  the same `sources/*` + `manga/*` JSON protocol. Modeled on KomgaSourceRunner.
@@ -344,7 +344,7 @@ actor NyoraSourceRunner: Runner {
 actor NyoraHelper {
 
     func get<T: Decodable & Sendable>(_ path: String, items: [URLQueryItem] = []) async throws -> T {
-        #if canImport(NyoraNativeBridge) || NYORA_LOCAL_ENGINE
+        #if canImport(NyoraEngine)
         let data = try await NyoraLocalEngine.shared.request(path: path, items: items)
         if let err = try? JSONDecoder().decode(NyoraErrorResponse.self, from: data), !err.error.isEmpty {
             throw SourceError.message(err.error)

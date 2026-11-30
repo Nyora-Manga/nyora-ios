@@ -1,0 +1,8 @@
+framework module "NyoraEngine" {
+    umbrella header "NyoraEngine.h"
+
+    export *
+    module * { export * }
+
+    use Foundation
+}
