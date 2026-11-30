@@ -20,24 +20,17 @@ jobs:
         with:
           lfs: true
 
-      # The parser engine is rebuilt out-of-band (from the standalone engine source tree,
-      # refreshed whenever nyora-data-driven's patches.json changes) and published as the
-      # rolling `engine-latest` release on this same repo, so iOS inherits android's source
-      # fixes without a binary living in version control. Falls back to the checked-in
-      # xcframework if the fetch fails, so a release is never blocked on that asset existing.
-      - name: Fetch the latest parser engine
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # The on-device engine is the Kotlin/Native NyoraEngine.xcframework vendored under
+      # vendor/nyora-engine (built from the engine repo by `nyora-engine build ios`). Fail early
+      # if LFS left a pointer file or a slice is missing, rather than shipping without the engine.
+      - name: Check the vendored engine
         run: |
-          if gh release download engine-latest --repo ${{ github.repository }} \
-              --pattern 'NyoraEngine.xcframework.zip' --output /tmp/engine.zip --clobber; then
-            rm -rf vendor/nyora-engine/NyoraEngine.xcframework
-            mkdir -p vendor/nyora-engine
-            unzip -q /tmp/engine.zip -d vendor/nyora-engine
-            echo "using engine-latest from ${{ github.repository }}"
-          else
-            echo "::warning::could not fetch engine-latest - building against the checked-in xcframework"
-          fi
+          fw=vendor/nyora-engine/NyoraEngine.xcframework
+          for slice in ios-arm64 ios-arm64_x86_64-simulator; do
+            bin="$fw/$slice/NyoraEngine.framework/NyoraEngine"
+            file "$bin" | grep -q 'Mach-O' || { echo "::error::$bin is not a Mach-O binary"; exit 1; }
+            test -f "$fw/$slice/NyoraEngine.framework/Modules/module.modulemap" || { echo "::error::$slice has no module map"; exit 1; }
+          done
 
       - name: Setup Xcode
         uses: maxim-lobanov/setup-xcode@v1
