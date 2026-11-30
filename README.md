@@ -30,7 +30,7 @@ A fast, free, ad-free, open-source manga / manhwa / manhua reader for **iPhone &
 
 ## About
 
-**Nyora for iOS** is the iPhone / iPad edition of Nyora, built on the open-source [**Aidoku**](https://github.com/Aidoku/Aidoku) reader and rebuilt around the Nyora ecosystem. Parsing runs **on device**: the real [Kotatsu](https://github.com/KotatsuApp) parser engine (~960 sources, OkHttp + Jsoup + coroutines) is AOT-compiled to native ARM64 with **GraalVM Native Image**, so there is no hosted helper in the request path, no JavaScript bundle and no JIT — nothing is downloaded or interpreted at runtime. See [`native-engine/NATIVE_IOS.md`](native-engine/NATIVE_IOS.md).
+**Nyora for iOS** is the iPhone / iPad edition of Nyora, built on the open-source [**Aidoku**](https://github.com/Aidoku/Aidoku) reader and rebuilt around the Nyora ecosystem. Parsing runs **on device**: Nyora's data-driven parser engine (the same Kotlin engines the Android app and the desktop helper run) is compiled natively for iOS with **Kotlin/Native** into `vendor/nyora-engine/NyoraEngine.xcframework`, so there is no hosted helper in the request path, no JavaScript bundle and no JIT — nothing is downloaded or interpreted at runtime.
 
 Running the engine locally also means iOS can clear a Cloudflare challenge itself, so it gets the same source coverage as the Android and desktop apps rather than the reduced set a shared cloud helper can serve.
 
@@ -111,7 +111,7 @@ Nyora for iOS stands on the work of several open-source projects:
 - **[Aidoku](https://github.com/Aidoku/Aidoku)** by Skittyblock and contributors — the iOS reader this app is forked from. Nyora is a derivative work under the same license; translation strings inherited from Aidoku remain under Apache-2.0.
 - **[Kotatsu](https://github.com/KotatsuApp) / [kotatsu-parsers](https://github.com/KotatsuApp/kotatsu-parsers)** — the parser family the source definitions derive from, and the engine compiled into the app.
 - **[nyora-data-driven](https://github.com/Nyora-Manga/nyora-data-driven)** — Nyora's data-driven catalogue (generic templates over Kotatsu parser definitions) that defines every source.
-- **[GraalVM Native Image](https://www.graalvm.org/native-image/)** / **[Gluon Substrate](https://github.com/gluonhq/substrate)** — AOT-compile the JVM parser engine to native ARM64 so it runs on device.
+- **[Kotlin Multiplatform / Kotlin/Native](https://kotlinlang.org/docs/native-overview.html)**, **[Ksoup](https://github.com/fleeksoft/ksoup)** and **[Ktor](https://ktor.io)** — compile the parser engine natively for iOS as `NyoraEngine.xcframework`.
 - **AI translation stack** — [Google ML Kit](https://developers.google.com/ml-kit) (on-device OCR, including vertical Japanese), [Apple Vision](https://developer.apple.com/documentation/vision) (OCR fallback ensemble), [Apple Intelligence / Foundation Models](https://developer.apple.com/apple-intelligence/) (on-device refinement), [Google Translate](https://translate.google.com), and any OpenAI-compatible endpoint via bring-your-own-key.
 
 Reader, sources and sync are part of the [Nyora](https://nyora.xyz) project.
