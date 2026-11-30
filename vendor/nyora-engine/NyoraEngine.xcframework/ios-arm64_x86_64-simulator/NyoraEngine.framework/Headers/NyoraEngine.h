@@ -393,7 +393,7 @@ __attribute__((swift_name("JsonObjectCompat.Companion")))
 - (NSString *)quoteString:(NSString * _Nullable)string __attribute__((swift_name("quote(string:)")));
 - (id)stringToValueString:(NSString *)string __attribute__((swift_name("stringToValue(string:)")));
 - (id _Nullable)wrapO:(id _Nullable)o __attribute__((swift_name("wrap(o:)")));
-@property (readonly) id NULL __attribute__((swift_name("NULL")));
+@property (readonly) id jsonNull __attribute__((swift_name("jsonNull")));
 @end
 
 __attribute__((objc_subclassing_restricted))
