@@ -1,3 +1,0 @@
-[submodule "engine/data"]
-	path = engine/data
-	url = https://github.com/Nyora-Manga/nyora-data-driven.git
